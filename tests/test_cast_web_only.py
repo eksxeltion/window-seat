@@ -6,7 +6,7 @@ the IFrame player on Cast, so the sheet marks them `web-only` and the TV never t
   (2) receiver: the start cam, in-order next/prev, the automatic rotation and the time-of-day pool never pick a web-only
       cam; a phone request for one is ignored quietly (castSkip note, no load); a list where every cam is web-only rests
       on the closed message with no tight loop, and a new castable list starts again.
-  (3) phone remote: while casting, web-only rows show "Phone only", the play circle is aria-disabled and sends nothing
+  (3) phone remote: while casting, web-only rows are hidden as "Phone only" (Show reveals them, disabled), a row tap sends nothing
       to the TV; the local phone player still plays them.
 Runs against the stubbed YouTube API (tests/fake_youtube.js) and the mock Cast sender. telemetry_guard aborts the real
 telemetry hosts. Usage: test_cast_web_only.py BASE_URL"""
@@ -215,16 +215,17 @@ with sync_playwright() as p:
     pg.add_init_script(f"localStorage.setItem({json.dumps(STORE)}, {json.dumps(json.dumps(phone_cfg))})")
     pg.goto(base + "/")
     pg.wait_for_timeout(1500)
-    row = f'#cams-list .cam-row[data-id="{WEB}"]'
+    row = f'#panel-cams .cam-row[data-id="{WEB}"]'  # under #cams-list, or #cams-unavail while it is Phone only
     # Local phone player: the web-only cam plays normally, no Phone only label.
     pg.click("#start-btn")
     check("(3) local: started", wait_until(pg, "()=>__windowSeat.currentCamId() && !__windowSeat.state.pending && __yt.cam().state===1", 8000))
     pg.click("#bar [data-action=open-cams]")
     pg.wait_for_selector("#panel-cams:not([hidden])")
-    check("(3) local: no Phone only label, play circle enabled", pg.is_hidden(f"{row} .phone-mark") and pg.get_attribute(f"{row} [data-action=watch]", "aria-disabled") is None)
+    check("(3) local: no Phone only label, the row is in the main list and plays", pg.is_hidden(f"{row} .phone-mark") and pg.get_attribute(f"{row} [data-action=watch]", "aria-disabled") is None
+          and pg.evaluate("(s)=>!!document.querySelector(s).closest('#cams-list')", row) and pg.is_hidden("#cams-hidden-row"))
     pg.click(f"{row} [data-action=watch]")
     check("(3) local: the phone plays the web-only cam", wait_until(pg, f"()=>__windowSeat.currentCamId()==='{WEB}' && __yt.cam().state===1", 6000))
-    # Casting: the remote shows it as Phone only and never sends it.
+    # Casting: the remote hides it as Phone only (behind Show) and never sends it.
     pg.evaluate("()=>__mockCast.start()")
     pg.wait_for_timeout(400)
     pg.evaluate("()=>__mockCast.reply({type:'state',configured:false})")
@@ -240,29 +241,33 @@ with sync_playwright() as p:
     if not pg.is_visible("#panel-cams"):
         pg.click("#remote [data-action=open-cams]")
         pg.wait_for_selector("#panel-cams:not([hidden])")
-    look = pg.evaluate(f"""()=>{{const r=document.querySelector('{row}'), m=r.querySelector('.phone-mark'), b=r.querySelector('[data-action=watch]'), cs=getComputedStyle(m);
-      return {{cls:r.classList.contains('is-phone-only'), text:m.textContent, shown:!m.hidden && m.offsetParent!==null, dis:b.getAttribute('aria-disabled'), label:b.getAttribute('aria-label'),
-              fs:parseFloat(cs.fontSize), dot:getComputedStyle(r.querySelector('.cam-play-dot')).opacity}}}}""")
+    check("(3) casting: the Phone only cam is hidden by default behind one row", not pg.is_visible(row) and pg.text_content("#cams-hidden-text") == "1 unavailable, hidden")
+    pg.click("#cams-hidden-btn")
+    look = pg.evaluate(f"""()=>{{const r=document.querySelector('{row}'), m=r.querySelector('.phone-mark'), b=r.querySelector('[data-action=watch]'), c=r.querySelector('[data-action=toggle-cam]'), cs=getComputedStyle(m);
+      return {{cls:r.classList.contains('is-unavailable'), sec: !!r.closest('#cams-unavail'), text:m.textContent, shown:!m.hidden && m.offsetParent!==null, dis:b.getAttribute('aria-disabled'), cdis:c.getAttribute('aria-disabled'), label:b.getAttribute('aria-label'),
+              fs:parseFloat(cs.fontSize)}}}}""")
     other = pg.evaluate(f"()=>document.querySelector('#cams-list .cam-row[data-id=\"{cams_all[0]}\"] .phone-mark').hidden")
     print("phone only row:", look)
-    check(f"(3) casting: the web-only row says Phone only, legible (>=11px), play dimmed and aria-disabled ({look})",
-          look["cls"] and look["text"] == "Phone only" and look["shown"] and look["fs"] >= 11 and look["dis"] == "true" and float(look["dot"]) < 1 and "phone only" in look["label"])
+    check(f"(3) casting: Show reveals it in Unavailable, says Phone only, legible (>=11px), row and checkbox aria-disabled ({look})",
+          look["cls"] and look["sec"] and look["text"] == "Phone only" and look["shown"] and look["fs"] >= 11 and look["dis"] == "true" and look["cdis"] == "true" and "phone only" in look["label"])
     check("(3) casting: castable rows have no Phone only label", other is True)
     pg.click(f"{row} [data-action=watch]", force=True)  # aria-disabled: Playwright would wait for it to be enabled
     pg.wait_for_timeout(400)
     msgs = [json.loads(m["data"]) for m in pg.evaluate("()=>__mockCast.sent")]
     toast = pg.text_content("#toast") or ""
-    check(f"(3) casting: tapping its play circle sends nothing to the TV ({msgs})", not any(m.get("type") == "cam" for m in msgs))
+    check(f"(3) casting: tapping its row sends nothing to the TV ({msgs})", not any(m.get("type") == "cam" for m in msgs))
     check(f"(3) casting: a calm toast explains it and the sheet stays open ({toast!r})", "Phone only" in toast and pg.is_visible("#panel-cams"))
-    # Only the web-only cam checked: the TV falls back to castable cams, and the remote's count says so (Codex review).
-    pg.click('#cams-quick [data-group="none"]')
-    pg.click(f"{row} [data-action=toggle-cam]")
+    # None acts on the cams shown, so only the hidden web-only cam stays checked: the TV falls back to castable cams,
+    # and the counts say so (Codex review).
+    pg.click("#cams-none")
     pg.wait_for_timeout(200)
     count = pg.text_content("#cams-count") or ""
-    print("count with only the web-only cam checked:", count)
-    check(f"(3) casting: only a Phone only cam checked, the count shows the TV's castable fallback, not 0 ({count!r})",
-          re.fullmatch(r"\d+ in rotation now(\. \d+ checked cams? (is|are) sleeping\.)?", count) and not count.startswith("0 ") and int(count.split()[0]) > 0)
-    pg.click('#cams-quick [data-group="all"]')
+    sub = pg.text_content("#remote-cams-count") or ""
+    print("count with only the web-only cam checked:", count, sub)
+    check(f"(3) casting: None leaves the hidden Phone only cam checked", pg.evaluate(f"()=>__windowSeat.isEnabled('{WEB}')") is True)
+    check(f"(3) casting: only a Phone only cam checked, the count shows the TV's castable fallback, not 0 ({count!r}, {sub!r})",
+          re.fullmatch(r"\d+ in rotation(\. \d+ asleep\.)?", count) and not count.startswith("0 ") and int(count.split()[0]) > 0 and sub == f"{count.split()[0]} in rotation")
+    pg.click("#cams-all")
     pg.wait_for_timeout(200)
     pg.evaluate("()=>__mockCast.sent.length=0")
     if not pg.is_visible("#panel-cams"):
@@ -271,7 +276,7 @@ with sync_playwright() as p:
     pg.click(f'#cams-list .cam-row[data-id="{cams_all[2]}"] [data-action=watch]')
     pg.wait_for_timeout(300)
     msgs = [json.loads(m["data"]) for m in pg.evaluate("()=>__mockCast.sent")]
-    check("(3) casting: a castable cam's play circle still goes to the TV", any(m.get("type") == "cam" and m.get("id") == cams_all[2] for m in msgs))
+    check("(3) casting: a castable cam's row tap still goes to the TV", any(m.get("type") == "cam" and m.get("id") == cams_all[2] for m in msgs))
     pg.close()
 
     src = {f: open(os.path.join(ROOT, f), encoding="utf-8").read() for f in ("js/config.js", "js/receiver.js", "js/app.js", "js/cast.js", "css/style.css", "tests/test_cast_web_only.py")}

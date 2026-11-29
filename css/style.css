@@ -592,16 +592,10 @@ body:not(.lp-on) #tuning { display: none; }
 .panel-foot { margin: 0; padding: var(--space-8) var(--space-24) var(--space-16); border-top: 1px solid var(--color-line); font-size: 0.75rem; color: var(--color-ink-tertiary); }
 .panel-help { margin: 0 0 var(--space-8); font-size: 0.875rem; color: var(--color-ink-secondary); }
 
-/* Cams sheet: count under the title, Time of day, Quick picks, the full list, then Playback. */
+/* Cams sheet: count under the title (the Rams v1 layout follows below). */
 .cams-count { margin: var(--space-4) 0 0; font-size: 0.875rem; line-height: 1.25rem; color: var(--color-ink-secondary); }
 .btn-done { color: var(--color-accent); }
-.cams-section { padding: var(--space-8) 0 var(--space-16); }
-.cams-section + .cams-section { border-top: 1px solid var(--color-line); padding-top: var(--space-16); }
-.cams-label { margin: 0 0 var(--space-8); font-size: 0.75rem; line-height: 1rem; font-weight: 500; letter-spacing: 0.06em; text-transform: uppercase; color: var(--color-ink-tertiary); }
-.cams-switches { display: flex; flex-wrap: wrap; gap: var(--space-8); }
-.cams-hint { margin: var(--space-8) 0 0; font-size: 0.75rem; line-height: 1rem; color: var(--color-ink-tertiary); }
-.cams-quick { display: flex; flex-wrap: wrap; gap: var(--space-8); }
-/* Quick picks (v2): 30px pills; a filled chip (every cam in the group checked) is accent-soft with accent text. */
+/* Chips (filter chips in the Cams sheet): 30px pills, a 48dp hit area where they sit; a pressed chip is accent-soft with accent text. */
 .chip {
   min-height: 1.875rem;
   padding: 0 var(--space-12);
@@ -617,18 +611,15 @@ body:not(.lp-on) #tuning { display: none; }
 }
 .chip:hover { background: var(--color-surface-raised); }
 .chip[aria-pressed="true"] { background: var(--color-accent-soft); border-color: var(--color-accent-soft); color: var(--color-accent); font-weight: 600; }
-.cams-secondary { margin-top: var(--space-16); border-top: 1px solid var(--color-line); padding-top: var(--space-16); }
 
-/* Cams sheet (v2 / Cam menu): header, TIME OF DAY switch rows with their own captions, QUICK PICKS, a dense list
-   with a right-hand time stack and a 32px play circle, then Playback. Scoped to the Cams sheet; the Mix sheet reuses the switch row. */
-.panel-cams .panel-head { align-items: flex-start; padding: var(--space-24) var(--space-24) var(--space-8); }
+/* Cams sheet (Rams v1 / Cam picker): handle, header, Now playing, filter chips, one flat list under region headings with a
+   right-hand time stack (the row itself plays), the hidden-unavailable row, and the dock. The Mix sheet reuses the switch row. */
+.panel-cams .panel-head { align-items: flex-start; padding: var(--space-24) var(--space-24) var(--space-12); }
+.cams-handle { flex: none; margin: var(--space-8) auto 0; } /* the sheet's drag handle (Rams v1 - 1); decorative */
+.cams-handle + .panel-head { padding-top: var(--space-12); }
 .panel-cams .panel-head h2 { font-size: 1.375rem; line-height: 1.75rem; font-weight: 600; }
 .panel-cams .cams-count { margin-top: var(--space-4); font-size: 0.8125rem; line-height: 1.125rem; font-weight: 500; color: var(--color-ink-secondary); }
-.panel-cams .btn-done { min-height: 2.75rem; margin: calc(-1 * var(--space-8)) calc(-1 * var(--space-12)) 0 0; padding: 0 var(--space-12); font-size: 1rem; line-height: 1.25rem; font-weight: 600; color: var(--color-accent); }
-.panel-cams .panel-body { padding: 0 var(--space-24) var(--space-24); /* no top padding: the pinned search sits flush at the scrollport edge */ --cams-search-h: 3.75rem; /* pinned search: 8 + 44 + 8 */ scroll-padding-top: calc(var(--cams-search-h) + 3.5rem); /* a focused row clears the pinned search and the country header */ }
-.panel-cams .cams-section { padding: var(--space-8) 0; }
-.panel-cams .cams-section + .cams-section { border-top: 0; padding-top: var(--space-8); }
-.panel-cams .cams-label { margin: 0 0 var(--space-8); font-size: 0.75rem; line-height: 1rem; font-weight: 600; letter-spacing: 0.06em; text-transform: uppercase; color: var(--color-ink-tertiary); }
+.panel-cams .btn-done { min-height: 3rem; margin: calc(-1 * var(--space-8)) calc(-1 * var(--space-12)) 0 0; padding: 0 var(--space-12); font-size: 1rem; line-height: 1.25rem; font-weight: 600; color: var(--color-accent); }
 .cam-switch {
   display: flex;
   width: 100%;
@@ -649,111 +640,153 @@ body:not(.lp-on) #tuning { display: none; }
 .cam-switch .switch-track { width: 2.75rem; height: 1.625rem; }
 .cam-switch .switch-thumb { top: 0.1875rem; left: 0.1875rem; width: 1.25rem; height: 1.25rem; }
 .cam-switch[aria-pressed="true"] .switch-thumb { transform: translateX(1.125rem); }
-.panel-cams .cams-secondary { margin-top: var(--space-16); border-top: 1px solid var(--color-line); padding-top: var(--space-16); }
-.panel-cams .cams-secondary .cams-switches .btn, .panel-cams .cams-secondary .switch { min-height: 2.75rem; font-size: 0.875rem; }
 
-/* Cams sheet: search, then one collapsible group per country. Tokens first, so they are easy to change. */
-/* Pinned under the Cams title for as long as the sheet is scrolled; opaque so rows never show through. */
-.cams-search { position: sticky; top: 0; z-index: 3; margin: 0; padding: var(--space-8) 0; background: var(--color-canvas); }
+/* Cams sheet (Rams v1): pinned header, Now playing and filters; the list scrolls; the unavailable row and the dock with
+   search and Settings stay at the bottom, in thumb reach. Touch targets are 48dp (chips are 32px with a 48dp hit area). */
+.panel-cams { overflow: hidden; }
+.cams-main { position: relative; flex: 1; min-height: 0; display: flex; flex-direction: column; }
+.cams-now {
+  display: flex;
+  align-items: center;
+  gap: var(--space-12);
+  margin: 0 var(--space-16) var(--space-8);
+  padding: var(--space-8) var(--space-4) var(--space-8) var(--space-8);
+  border-radius: var(--radius-md);
+  background: var(--color-accent-soft);
+}
+.cams-now[hidden] { display: none; }
+.cams-now-still { position: relative; flex: none; width: 4.5rem; height: 3.5rem; overflow: hidden; border-radius: 0.625rem; background: linear-gradient(to bottom, var(--color-ink), var(--color-night-field)); }
+.cams-now-still img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; display: block; }
+.cams-now-still img[hidden] { display: none; }
+.cams-now-text { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+.cams-now-label { display: inline-flex; align-items: center; gap: var(--space-4); font-size: 0.8125rem; line-height: 1.125rem; font-weight: 500; color: var(--color-accent); }
+.cams-now-label .icon { width: 0.875rem; height: 0.875rem; }
+.cams-now-title { font-size: 0.9375rem; line-height: 1.25rem; font-weight: 600; color: var(--color-ink); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.cams-now-meta { font-size: 0.8125rem; line-height: 1.125rem; font-weight: 500; color: var(--color-ink-secondary); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.cams-now-jump { flex: none; display: grid; place-items: center; width: 3rem; height: 3rem; padding: 0; border: 0; border-radius: 50%; background: transparent; color: var(--color-accent); cursor: pointer; }
+.cams-now-jump .icon { width: 1.5rem; height: 1.5rem; }
+.cams-now-jump:hover { background: rgba(47, 111, 138, 0.1); }
+.cams-now-jump:focus-visible { outline: 3px solid var(--color-focus); outline-offset: -3px; }
+
+/* Filter chips: 32px visually, 48dp hit area. A chip with a value is accent-soft with a check. */
+.cams-filters { display: flex; flex-wrap: wrap; gap: var(--space-8); padding: var(--space-8) var(--space-16) var(--space-4); }
+.filter-chip { position: relative; display: inline-flex; align-items: center; gap: var(--space-4); min-height: 2rem; padding: 0 var(--space-12); border-color: var(--color-ink-tertiary); font-size: 0.875rem; line-height: 1.25rem; font-weight: 500; }
+.filter-chip::after { content: ""; position: absolute; left: 0; right: 0; top: -0.5rem; bottom: -0.5rem; }
+.filter-chip .icon { width: 1.125rem; height: 1.125rem; }
+.filter-chip .chip-check { display: none; margin-left: -0.125rem; }
+.filter-chip[aria-pressed="true"], .filter-chip.is-active { background: var(--color-accent-soft); border-color: var(--color-accent-soft); color: var(--color-ink); font-weight: 600; }
+.filter-chip.is-active .chip-check { display: block; }
+.filter-chip:focus-visible { outline: 3px solid var(--color-focus); outline-offset: 2px; }
+.filter-menu {
+  position: absolute;
+  z-index: 6;
+  min-width: 12rem;
+  max-height: 50vh;
+  overflow-y: auto;
+  padding: var(--space-8) 0;
+  border-radius: var(--radius-md);
+  background: var(--color-surface);
+  box-shadow: var(--shadow-2);
+}
+.filter-menu[hidden] { display: none; }
+.filter-item { display: flex; align-items: center; gap: var(--space-12); width: 100%; min-height: 3rem; padding: 0 var(--space-16); border: 0; background: transparent; color: var(--color-ink); font: inherit; font-size: 0.9375rem; text-align: left; cursor: pointer; }
+.filter-item .icon { width: 1.125rem; height: 1.125rem; visibility: hidden; color: var(--color-accent); }
+.filter-item[aria-checked="true"] { font-weight: 600; }
+.filter-item[aria-checked="true"] .icon { visibility: visible; }
+.filter-item:hover, .filter-item:focus-visible { background: var(--color-surface-raised); outline: none; }
+
+/* The list: a count with All and None, then four typographic region headings. Nothing opens or closes. */
+.panel-cams .panel-body { padding: 0 var(--space-8) var(--space-16); }
+.cams-listhead { display: flex; align-items: center; gap: var(--space-4); margin: 0 calc(-1 * var(--space-8)) 0 0; }
+.cams-shown { flex: 1; margin: 0; padding-left: var(--space-16); font-size: 0.8125rem; line-height: 1.125rem; font-weight: 500; color: var(--color-ink-secondary); font-variant-numeric: tabular-nums; }
+.cams-bulk { min-width: 3rem; min-height: 3rem; padding: 0 var(--space-12); border: 0; border-radius: var(--radius-sm); background: transparent; color: var(--color-accent); font: inherit; font-size: 0.9375rem; font-weight: 600; cursor: pointer; }
+.cams-bulk:disabled { color: var(--color-ink-tertiary); cursor: default; }
+.cams-bulk:focus-visible { outline: 3px solid var(--color-focus); outline-offset: -3px; }
+.cam-region[hidden], .cam-row[hidden], .cams-empty[hidden], .snackbar[hidden], .cams-unavail[hidden], .cams-hidden-row[hidden], .cam-region-title[hidden] { display: none; }
+.cam-region-title { margin: var(--space-16) 0 var(--space-4); padding: 0 var(--space-16); font-size: 0.9375rem; line-height: 1.25rem; font-weight: 600; color: var(--color-ink); }
+.cam-rows { list-style: none; margin: 0; padding: 0; }
+.cams-empty { margin: var(--space-24) 0; text-align: center; font-size: 0.875rem; line-height: 1.25rem; color: var(--color-ink-secondary); overflow-wrap: anywhere; }
+
+/* One row: the checkbox (rotation only) and the rest of the row (plays now). A hairline between rows. */
+.cam-row { display: flex; align-items: stretch; }
+.cam-row:last-child .cam-watch { border-bottom-color: transparent; }
+.cam-check { flex: none; display: grid; place-items: center; width: 3rem; min-height: 4rem; padding: 0; border: 0; border-radius: var(--radius-sm); background: transparent; cursor: pointer; }
+.cam-check:focus-visible, .cam-watch:focus-visible { outline: 3px solid var(--color-focus); outline-offset: -3px; }
+.check-box { flex: none; position: relative; width: 1.25rem; height: 1.25rem; border: 2px solid var(--color-ink-tertiary); border-radius: 0.3125rem; background: var(--color-surface); transition: background 150ms ease-out, border-color 150ms ease-out; }
+.cam-check[aria-checked="true"] .check-box { border-color: var(--color-accent); background: var(--color-accent); }
+.cam-check[aria-checked="true"] .check-box::after { content: ""; position: absolute; left: 0.3125rem; top: 0.0625rem; width: 0.3125rem; height: 0.625rem; border: solid var(--color-primary-ink); border-width: 0 2px 2px 0; transform: rotate(45deg); }
+.cam-check[aria-disabled="true"] { cursor: default; }
+.cam-check[aria-disabled="true"] .check-box { opacity: 0.45; }
+.cam-watch { flex: 1; min-width: 0; display: flex; align-items: center; gap: var(--space-12); min-height: 4rem; padding: var(--space-8) var(--space-8) var(--space-8) var(--space-4); border: 0; border-bottom: 1px solid var(--color-line); border-radius: 0; background: transparent; color: inherit; font: inherit; text-align: left; cursor: pointer; transition: background 200ms ease-out; }
+.cam-watch:hover { background: var(--color-surface-raised); }
+.cam-info { flex: 1; min-width: 0; }
+.cam-title { display: block; font-size: 0.9375rem; line-height: 1.25rem; font-weight: 600; color: var(--color-ink); overflow-wrap: anywhere; }
+.cam-sub { display: flex; flex-wrap: wrap; align-items: baseline; font-size: 0.8125rem; line-height: 1.125rem; font-weight: 500; color: var(--color-ink-secondary); }
+.cam-type::before { content: ", "; white-space: pre; }
+.cam-type[hidden] { display: none; }
+.cam-sub .badge::before, .cam-sub .phone-mark::before { content: "\00a0\00b7\00a0"; font-weight: 500; color: var(--color-ink-secondary); }
+.cam-time { flex: none; display: flex; flex-direction: column; align-items: flex-end; text-align: right; }
+.cam-clock { font-size: 0.875rem; line-height: 1.25rem; font-weight: 400; color: var(--color-ink-secondary); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.cam-clock:empty { display: none; }
+.sleep-mark { display: inline-flex; align-items: center; gap: 0.25rem; font-size: 0.75rem; line-height: 1rem; font-weight: 500; color: var(--color-sleeping); white-space: nowrap; }
+.sleep-mark .icon { width: 0.75rem; height: 0.75rem; }
+.sleep-mark[hidden] { display: none; }
+.cam-row.is-sleeping .cam-clock { color: var(--color-ink-tertiary); }
+/* Unchecked cams stay in the list and look off. */
+.cam-row.is-off .cam-title, .cam-row.is-off .cam-clock { color: var(--color-ink-tertiary); }
+/* Labels only as exceptions: Playing (accent), Unavailable right now (danger), Phone only (calm). */
+.badge-now { color: var(--color-accent); font-weight: 600; }
+.badge-failed { color: var(--color-danger); font-weight: 600; }
+.badge[hidden] { display: none; }
+.phone-mark { font-weight: 600; color: var(--color-ink-secondary); white-space: nowrap; }
+.phone-mark[hidden] { display: none; }
+body.casting #panel-cams, body.casting #panel-music { z-index: 55; } /* the Cams and Mix sheets open over the casting remote (other sheets keep their place) */
+
+/* Unavailable, shown on request: its own section at the bottom, disabled, with the reason on each row. */
+.cams-unavail { margin-top: var(--space-16); padding-top: var(--space-8); border-top: 1px solid var(--color-line); }
+.cams-unavail-title { margin: var(--space-8) 0 0; padding: 0 var(--space-16); font-size: 0.9375rem; line-height: 1.25rem; font-weight: 600; color: var(--color-ink); }
+.cams-unavail-note { margin: 0 0 var(--space-4); padding: 0 var(--space-16); font-size: 0.8125rem; line-height: 1.125rem; font-weight: 500; color: var(--color-ink-secondary); }
+.cam-row.is-unavailable .cam-title { color: var(--color-ink-secondary); }
+.cam-row.is-unavailable .cam-watch[aria-disabled="true"] { cursor: default; }
+.cam-row.is-unavailable .cam-watch[aria-disabled="true"]:hover { background: transparent; }
+.cams-hidden-row { display: flex; align-items: center; justify-content: space-between; gap: var(--space-16); padding: 0 var(--space-8) 0 var(--space-24); border-top: 1px solid var(--color-line); font-size: 0.8125rem; line-height: 1.125rem; font-weight: 500; color: var(--color-ink-secondary); }
+.cams-hidden-btn { min-width: 3rem; min-height: 3rem; padding: 0 var(--space-16); border: 0; border-radius: var(--radius-sm); background: transparent; color: var(--color-accent); font: inherit; font-size: 0.9375rem; font-weight: 600; cursor: pointer; }
+.cams-hidden-btn:focus-visible { outline: 3px solid var(--color-focus); outline-offset: -3px; }
+
+/* Bottom dock: search and Settings. */
+.cams-dock { display: flex; align-items: center; gap: var(--space-12); padding: var(--space-12) var(--space-16) calc(var(--safe-bottom) + var(--space-12)); border-top: 1px solid var(--color-line); background: var(--color-canvas); }
+.cams-search { position: relative; flex: 1; min-width: 0; }
+.cams-search-icon { position: absolute; left: var(--space-16); top: 50%; width: 1.375rem; height: 1.375rem; transform: translateY(-50%); color: var(--color-ink-secondary); pointer-events: none; }
 .cams-search-input {
   display: block;
   width: 100%;
-  min-height: 2.75rem;
-  padding: 0 var(--space-16);
-  border: 1px solid var(--color-line);
-  border-radius: var(--radius-md);
-  background: var(--color-surface);
+  min-height: 3rem;
+  padding: 0 3rem 0 3rem;
+  border: 1px solid var(--color-ink-tertiary);
+  border-radius: var(--radius-pill);
+  background: transparent;
   color: var(--color-ink);
   font: inherit;
   font-size: 1rem;
   appearance: none;
 }
-.cams-search-input::placeholder { color: var(--color-ink-tertiary); opacity: 1; }
-.cams-search-input:focus-visible { outline: 3px solid var(--color-focus); outline-offset: 2px; }
-.cams-empty { margin: var(--space-24) 0; text-align: center; font-size: 0.875rem; line-height: 1.25rem; color: var(--color-ink-secondary); overflow-wrap: anywhere; }
+.cams-search-input::-webkit-search-cancel-button { -webkit-appearance: none; display: none; }
+.cams-search-input::placeholder { color: var(--color-ink-secondary); opacity: 1; }
+.cams-search-input:focus-visible { outline: 2px solid var(--color-accent); outline-offset: 0; border-color: var(--color-accent); }
+.cams-search-clear { position: absolute; right: 0; top: 50%; display: grid; place-items: center; width: 3rem; height: 3rem; padding: 0; border: 0; border-radius: 50%; background: transparent; color: var(--color-ink-secondary); transform: translateY(-50%); cursor: pointer; }
+.cams-search-clear[hidden] { display: none; }
+.cams-search-clear .icon { width: 1.25rem; height: 1.25rem; }
+.cams-search-clear:focus-visible { outline: 3px solid var(--color-focus); outline-offset: -3px; }
+.cams-settings-btn { flex: none; display: inline-flex; align-items: center; gap: var(--space-8); min-height: 3rem; padding: 0 var(--space-16); border: 0; border-radius: var(--radius-pill); background: var(--color-accent-soft); color: var(--color-ink); font: inherit; font-size: 0.9375rem; font-weight: 600; cursor: pointer; }
+.cams-settings-btn .icon { width: 1.25rem; height: 1.25rem; color: var(--color-accent); }
+.cams-settings-btn:focus-visible { outline: 3px solid var(--color-focus); outline-offset: 2px; }
 
-.cam-countries {
-  --cam-head-h: 3.5rem;
-  --cam-section-gap: var(--space-24);
-  --cam-radius: var(--radius-md);
-  --cam-dur: 200ms;
-  --cam-ease: cubic-bezier(0.05, 0.7, 0.1, 1); /* emphasized decelerate */
-  margin: var(--space-8) 0 0;
-}
-.cam-country {
-  position: relative;
-  border: 1px solid var(--color-line);
-  border-radius: var(--cam-radius);
-  background: var(--color-surface);
-}
-.cam-country[hidden], .cam-row[hidden], .cams-empty[hidden], .snackbar[hidden] { display: none; }
-.cam-country + .cam-country { margin-top: var(--cam-section-gap); }
-.cam-sentinel { position: absolute; top: 0; left: 0; width: 1px; height: 1px; pointer-events: none; visibility: hidden; }
-.cam-country-title { position: sticky; top: var(--cams-search-h); z-index: 2; margin: 0; border-radius: var(--cam-radius); background: var(--color-surface); }
-.cam-country[data-open="true"] .cam-country-title { border-radius: var(--cam-radius) var(--cam-radius) 0 0; }
-/* Stuck: opaque sheet-canvas header (it also covers the card's side borders), square corners, and a hairline that
-   appears only while pinned. */
-.cam-country.is-stuck { border-radius: 0; }
-.cam-country.is-stuck .cam-country-title { margin: 0 -1px; border-radius: 0; background: var(--color-canvas); box-shadow: 0 1px 0 var(--color-line); }
-.cam-country-head {
-  display: flex;
-  align-items: center;
-  gap: var(--space-12);
-  width: 100%;
-  height: var(--cam-head-h);
-  padding: 0 var(--space-12) 0 var(--space-16);
-  border: 0;
-  border-radius: inherit;
-  background: transparent;
-  color: var(--color-ink);
-  font: inherit;
-  text-align: left;
-  cursor: pointer;
-}
-.cam-country-head:focus-visible { outline: 3px solid var(--color-focus); outline-offset: -3px; }
-.cc-name { flex: 1; min-width: 0; font-family: var(--font-ui); font-size: 1rem; line-height: 1.5rem; font-weight: 600; color: var(--color-ink); overflow-wrap: anywhere; }
-.cc-meta { display: inline-flex; align-items: center; gap: var(--space-8); font-size: 0.875rem; line-height: 1.25rem; font-weight: 500; color: var(--color-ink-secondary); font-variant-numeric: tabular-nums; white-space: nowrap; }
-.cc-count.is-zero { color: var(--color-ink-tertiary); }
-.cc-dot { width: 0.5rem; height: 0.5rem; border-radius: 50%; background: var(--color-accent); }
-.cc-dot[hidden] { display: none; }
-.cc-chevron { flex: none; width: 1.5rem; height: 1.5rem; transition: transform var(--cam-dur) var(--cam-ease); }
-.cam-country[data-open="true"] .cc-chevron { transform: rotate(180deg); }
-.cam-country-body {
-  display: grid;
-  grid-template-rows: 0fr;
-  visibility: hidden;
-  transition: grid-template-rows var(--cam-dur) var(--cam-ease), visibility 0s linear var(--cam-dur);
-}
-.cam-country[data-open="true"] .cam-country-body { grid-template-rows: 1fr; visibility: visible; transition-delay: 0s; }
-.cam-country-inner { min-height: 0; overflow: hidden; padding: 0 var(--space-4); }
-.cc-bulk { display: flex; padding: var(--space-4) var(--space-12) 0; }
-.cc-bulk-btn {
-  min-height: 2.75rem;
-  padding: 0;
-  border: 0;
-  background: transparent;
-  color: var(--color-accent);
-  font: inherit;
-  font-size: 0.875rem;
-  line-height: 1.25rem;
-  font-weight: 600;
-  cursor: pointer;
-}
-.cc-bulk-btn:focus-visible { outline: 3px solid var(--color-focus); outline-offset: 2px; border-radius: var(--radius-sm); }
-.cc-bulk[hidden], .cc-bulk-btn[hidden] { display: none; }
-.cam-rows { list-style: none; margin: 0; padding: 0 0 var(--space-4); }
-.cam-rows .cam-row { scroll-margin-top: calc(var(--cam-head-h) + var(--space-16)); }
-@media (prefers-reduced-motion: reduce) {
-  .cam-country-body, .cc-chevron { transition: none; }
-}
-.lite .cam-country-body, .lite .cc-chevron { transition: none; }
-
-/* Snackbar with Undo: inside the Cams sheet, above its footer. One at a time. */
+/* Snackbar with Undo: inside the Cams sheet, above the dock. One at a time. */
 .snackbar {
   position: absolute;
   left: var(--space-16);
   right: var(--space-16);
-  bottom: calc(var(--safe-bottom) + var(--space-48, 3rem));
+  bottom: calc(var(--safe-bottom) + 8.5rem);
   z-index: 5;
   display: flex;
   align-items: center;
@@ -768,78 +801,52 @@ body:not(.lp-on) #tuning { display: none; }
   line-height: 1.25rem;
   font-weight: 500;
 }
-.snackbar-undo { min-height: 2.75rem; padding: 0 var(--space-12); border: 0; background: transparent; color: var(--color-accent-night); font: inherit; font-weight: 600; cursor: pointer; }
+.snackbar-undo { min-height: 3rem; padding: 0 var(--space-12); border: 0; background: transparent; color: var(--color-accent-night); font: inherit; font-weight: 600; cursor: pointer; }
 .snackbar-undo:focus-visible { outline: 3px solid var(--color-accent-night); outline-offset: -3px; border-radius: var(--radius-sm); }
-.cam-row {
-  display: flex;
-  align-items: center;
-  gap: 0;
-  padding: 0;
-  border-radius: var(--radius-sm);
-  transition: background 200ms ease-out;
+
+/* Rotation settings: an M3 modal bottom sheet over the Cams sheet. */
+.settings-scrim { position: absolute; inset: 0; z-index: 7; background: rgba(16, 37, 54, 0.32); animation: fade-in 200ms ease-out both; }
+.settings-scrim[hidden], .settings-sheet[hidden], .settings-lite[hidden] { display: none; }
+.settings-sheet {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  z-index: 8;
+  max-height: calc(100% - var(--space-24));
+  overflow-y: auto;
+  padding: var(--space-8) var(--space-24) calc(var(--safe-bottom) + var(--space-16));
+  border-radius: var(--radius-xl) var(--radius-xl) 0 0;
+  background: var(--color-canvas);
+  box-shadow: var(--shadow-2);
+  animation: sheet-up 280ms var(--ease-slide) both;
 }
-.cam-row.is-current { border-radius: 0.75rem; background: var(--color-accent-soft); }
-.cam-row.is-failed .cam-info { opacity: 0.55; }
-.cam-check {
-  flex: 1;
-  align-self: stretch; /* the whole row minus the play button is the toggle */
-  min-width: 0;
-  display: flex;
-  align-items: center;
-  gap: var(--space-8);
-  min-height: 2.75rem;
-  padding: var(--space-8);
-  border: 0;
-  border-radius: 0.75rem;
-  background: transparent;
-  color: inherit;
-  font: inherit;
-  text-align: left;
-  cursor: pointer;
-}
-.check-box { flex: none; position: relative; width: 1.25rem; height: 1.25rem; border: 2px solid var(--color-ink-tertiary); border-radius: 0.3125rem; background: var(--color-surface); transition: background 150ms ease-out, border-color 150ms ease-out; }
-.cam-check[aria-checked="true"] .check-box { border-color: var(--color-accent); background: var(--color-accent); }
-.cam-check[aria-checked="true"] .check-box::after { content: ""; position: absolute; left: 0.3125rem; top: 0.0625rem; width: 0.3125rem; height: 0.625rem; border: solid var(--color-primary-ink); border-width: 0 2px 2px 0; transform: rotate(45deg); }
-.cam-info { flex: 1; min-width: 0; margin-left: var(--space-4); }
-.cam-title { display: block; font-size: 0.875rem; line-height: 1.125rem; font-weight: 600; color: var(--color-ink); overflow-wrap: anywhere; }
-.cam-sub { display: flex; flex-wrap: wrap; column-gap: var(--space-8); font-size: 0.75rem; line-height: 1rem; font-weight: 500; color: var(--color-ink-secondary); }
-.cam-time { flex: none; display: flex; flex-direction: column; align-items: flex-end; text-align: right; }
-.cam-clock { font-size: 0.875rem; line-height: 1.25rem; font-weight: 400; color: var(--color-ink-secondary); font-variant-numeric: tabular-nums; white-space: nowrap; }
-.cam-clock:empty { display: none; }
-.sleep-mark { font-size: 0.6875rem; line-height: 0.875rem; font-weight: 500; color: var(--color-sleeping); white-space: nowrap; }
-.sleep-mark[hidden] { display: none; }
-.cam-row.is-sleeping .cam-clock { font-weight: 400; color: var(--color-ink-tertiary); }
-/* Unchecked cams stay in the list and look off. */
-.cam-row.is-off .cam-title, .cam-row.is-off .cam-sub, .cam-row.is-off .cam-clock { color: var(--color-ink-tertiary); }
-.cam-row.is-off .cam-clock { font-weight: 400; }
-.cam-play {
-  flex: none;
-  display: grid;
-  place-items: center;
-  width: 3rem;
-  height: 3rem;
-  padding: 0;
-  border: 0;
-  border-radius: 50%;
-  background: transparent;
-  color: var(--color-accent);
-  cursor: pointer;
-}
-.cam-play-dot { display: grid; place-items: center; width: 2rem; height: 2rem; border-radius: 50%; background: var(--color-accent-soft); transition: background 200ms ease-out; }
-.cam-play-dot .icon { width: 0.875rem; height: 0.875rem; margin-left: 0.125rem; }
-.cam-play:hover .cam-play-dot { background: var(--color-line); }
-.cam-row.is-current .cam-play-dot { background: var(--color-surface); }
-body.casting #panel-cams, body.casting #panel-music { z-index: 55; } /* the Cams and Mix sheets open over the casting remote (other sheets keep their place) */
-/* Now showing is spoken, not drawn (the row highlight shows it); Unavailable right now is a short danger line. */
-.badge-now { position: absolute; width: 1px; height: 1px; margin: -1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
-.badge-failed { color: var(--color-danger); font-weight: 600; }
-.badge[hidden] { display: none; }
-/* Web-only cams while casting: the row dims a little and says "Phone only" (calm, not danger); the play circle fades. */
-.phone-mark { font-weight: 600; color: var(--color-ink-secondary); white-space: nowrap; }
-.phone-mark[hidden] { display: none; }
-.cam-row.is-phone-only .cam-title { color: var(--color-ink-secondary); }
-.cam-row.is-phone-only .cam-play { cursor: default; }
-.cam-row.is-phone-only .cam-play-dot { opacity: 0.4; }
+@keyframes sheet-up { from { transform: translateY(1.5rem); opacity: 0; } to { transform: none; opacity: 1; } }
+@media (prefers-reduced-motion: reduce) { .settings-sheet, .settings-scrim { animation: none; } }
+.lite .settings-sheet, .lite .settings-scrim { animation: none; }
+.sheet-handle { display: block; width: 2rem; height: 0.25rem; margin: 0 auto var(--space-16); border-radius: var(--radius-pill); background: var(--color-ink-tertiary); opacity: 0.6; }
+.settings-title { margin: 0; font-size: 1.5rem; line-height: 2rem; font-weight: 600; color: var(--color-ink); }
+.settings-sub { margin: var(--space-4) 0 0; font-size: 0.875rem; line-height: 1.25rem; font-weight: 500; color: var(--color-ink-secondary); }
+.settings-label { margin: var(--space-24) 0 var(--space-12); font-size: 0.9375rem; line-height: 1.25rem; font-weight: 500; color: var(--color-ink-secondary); }
+.settings-help { margin: var(--space-12) 0 0; font-size: 0.875rem; line-height: 1.25rem; font-weight: 500; color: var(--color-ink-secondary); }
+/* Segmented button (M3): one outline, equal segments, the selected one accent-soft with a check. 48dp tall. */
+.segmented { display: flex; border: 1px solid var(--color-ink-tertiary); border-radius: var(--radius-pill); overflow: hidden; }
+.seg { flex: 1; display: inline-flex; align-items: center; justify-content: center; gap: var(--space-4); min-height: 3rem; padding: 0 var(--space-8); border: 0; background: transparent; color: var(--color-ink); font: inherit; font-size: 0.9375rem; line-height: 1.25rem; font-weight: 500; white-space: nowrap; cursor: pointer; }
+.seg + .seg { border-left: 1px solid var(--color-ink-tertiary); }
+.seg .seg-check { display: none; width: 1.125rem; height: 1.125rem; }
+.seg[aria-checked="true"] { background: var(--color-accent-soft); font-weight: 600; }
+.seg[aria-checked="true"] .seg-check { display: block; }
+.seg:disabled { color: var(--color-ink-tertiary); cursor: default; }
+.seg:focus-visible { outline: 3px solid var(--color-focus); outline-offset: -3px; }
+.segmented-2 { flex: none; width: 9.5rem; }
+.settings-row { display: flex; align-items: center; justify-content: space-between; gap: var(--space-16); margin-top: var(--space-8); }
+.settings-row + .settings-row { margin-top: var(--space-16); }
+.settings-row-text { min-width: 0; }
+.settings-row-title { margin: 0; font-size: 1rem; line-height: 1.5rem; font-weight: 600; color: var(--color-ink); }
+.settings-row-caption { margin: 0; font-size: 0.875rem; line-height: 1.25rem; font-weight: 500; color: var(--color-ink-secondary); }
+.settings-lite .switch { flex: none; min-height: 3rem; padding: 0 var(--space-4); }
+.settings-done { width: 100%; min-height: 3.5rem; margin-top: var(--space-24); font-size: 1rem; font-weight: 600; }
+.settings-foot { margin: var(--space-12) 0 0; font-size: 0.75rem; line-height: 1rem; color: var(--color-ink-tertiary); }
 
 /* Mix sheet (v2 / Mix picker): the Cams sheet header, Shuffle as a switch row with its caption, a bare volume line,
    a quiet row with Mute, Pause and Next mix, then typographic mix rows (only the playing row has a fill). */
@@ -1073,7 +1080,7 @@ body.casting #panel-cams, body.casting #panel-music { z-index: 55; } /* the Cams
 @media (max-width: 700px) {
   .panel { top: calc(var(--safe-top) + var(--space-12)); bottom: 0; width: 100vw; border-radius: var(--radius-lg) var(--radius-lg) 0 0; border-bottom: 0; }
   .panel-head, .panel-tools, .panel-body, .panel-foot { padding-left: var(--space-16); padding-right: var(--space-16); }
-  .panel-cams .panel-head, .panel-cams .panel-body, .panel-mix .panel-head, .panel-mix .panel-body { padding-left: var(--space-24); padding-right: var(--space-24); }
+  .panel-cams .panel-head, .panel-mix .panel-head, .panel-mix .panel-body { padding-left: var(--space-24); padding-right: var(--space-24); }
 }
 /* Short screens: tighter glass so the picture still shows. */
 @media (max-height: 640px) {
@@ -1153,7 +1160,7 @@ body.casting #stage, body.casting #tap-music, body.casting #tuning { display: no
   font-weight: 600;
 }
 .remote-pill .icon { width: 1.25rem; height: 1.25rem; }
-.remote-still { position: relative; flex: none; width: 160px; height: 90px; overflow: hidden; border-radius: var(--radius-md); background: linear-gradient(to bottom, var(--color-ink), var(--color-night-field)); }
+.remote-still { position: relative; flex: none; width: min(100%, 17rem); aspect-ratio: 16 / 9; overflow: hidden; border-radius: var(--radius-md); background: linear-gradient(to bottom, var(--color-ink), var(--color-night-field)); }
 .remote-still img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; display: block; }
 .remote-still img[hidden] { display: none; }
 .remote-cam { font-size: 1.375rem; line-height: 1.75rem; font-weight: 600; color: var(--color-ink); overflow-wrap: anywhere; }
@@ -1163,18 +1170,19 @@ body.casting #stage, body.casting #tap-music, body.casting #tuning { display: no
   display: inline-flex;
   align-items: center;
   gap: var(--space-8);
-  min-height: 2.25rem;
-  padding: 0 var(--space-16);
-  border: 1px solid var(--color-line);
+  min-height: 3rem;
+  padding: 0 var(--space-24);
+  border: 1px solid var(--color-ink-tertiary);
   border-radius: var(--radius-pill);
   background: transparent;
-  color: var(--color-ink-secondary);
-  font-size: 0.875rem;
+  color: var(--color-ink);
+  font-size: 1rem;
   line-height: 1.25rem;
   font-weight: 600;
   cursor: pointer;
 }
-.remote-pin .icon { width: 1rem; height: 1rem; }
+.remote-pin .icon { width: 1.25rem; height: 1.25rem; }
+.remote-pin-row { display: flex; flex-direction: column; align-items: center; gap: var(--space-8); }
 .remote-pin[aria-pressed="true"] { background: var(--color-accent-soft); border-color: var(--color-accent-soft); color: var(--color-accent); }
 .remote-pinned-note { font-size: 0.875rem; line-height: 1.25rem; font-weight: 600; color: var(--color-accent); }
 /* Bottom: the controls. */
@@ -1198,11 +1206,19 @@ body.casting #stage, body.casting #tap-music, body.casting #tuning { display: no
 .remote-music input[type="range"]:focus-visible { outline: 3px solid var(--color-focus); outline-offset: 2px; border-radius: var(--radius-pill); }
 /* The Cams and Mix sheets are the only cam and mix menus on the remote. */
 .remote-menus { display: flex; gap: var(--space-12); }
-.remote-menu { flex: 1; min-height: 3rem; border-radius: var(--radius-md); background: var(--color-surface); border: 1px solid var(--color-line); font-size: 1rem; line-height: 1.25rem; font-weight: 600; }
-.remote-foot { text-align: center; font-size: 0.8125rem; line-height: 1.125rem; font-weight: 500; color: var(--color-ink-tertiary); }
-.remote-status { margin: 0; text-align: center; font-size: 0.875rem; color: var(--color-ink-secondary); }
+.remote-menu { flex: 1; display: inline-flex; flex-direction: column; align-items: center; justify-content: center; gap: 0.125rem; min-height: 4rem; border-radius: var(--radius-md); background: var(--color-surface); border: 1px solid var(--color-ink-tertiary); font-size: 1rem; line-height: 1.25rem; font-weight: 600; }
+.remote-menu-cams { border-color: transparent; background: var(--color-accent-soft); }
+.remote-menu-cams:hover { background: var(--color-accent-soft); }
+.remote-menu-sub { font-size: 0.8125rem; line-height: 1.125rem; font-weight: 500; color: var(--color-ink-secondary); }
+.remote-menu-sub:empty { display: none; }
+/* Footer: connection status, the TV build, and Stop casting. Quiet. */
+.remote-foot { display: flex; flex-direction: column; align-items: center; gap: 0.125rem; text-align: center; }
+.remote-status { margin: 0; text-align: center; font-size: 0.875rem; line-height: 1.25rem; font-weight: 500; color: var(--color-ink-secondary); }
+.remote-build { font-size: 0.875rem; line-height: 1.25rem; font-weight: 500; color: var(--color-ink-secondary); font-variant-numeric: tabular-nums; }
+.remote-build[hidden] { display: none; }
 .remote-debug { margin: 0; font-size: 0.6875rem; line-height: 1rem; color: var(--color-ink-tertiary); overflow-wrap: anywhere; }
-.remote-stop { align-self: center; min-height: 2.75rem; color: var(--color-ink-secondary); font-size: 0.875rem; }
+body:not(.debug-on) .remote-debug { display: none; }
+.remote-stop { align-self: center; min-height: 3rem; margin-top: var(--space-8); color: var(--color-ink-secondary); font-size: 1rem; font-weight: 600; }
 /* Pause timeout while casting: the hairline above the transport, and the 25 minute warning (toast level) with Keep paused. */
 .remote-hairline { padding-top: var(--space-8); border-top: 1px solid var(--color-line); font-size: 0.875rem; color: var(--color-ink-secondary); }
 .remote-pause-warn { display: flex; flex-direction: column; gap: var(--space-12); padding: var(--space-16) var(--space-20); border-radius: var(--radius-lg); background: var(--color-surface); box-shadow: var(--shadow-3); color: var(--color-ink); }

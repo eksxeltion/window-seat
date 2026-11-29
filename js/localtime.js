@@ -63,7 +63,8 @@ export function isOutsideDaytime(cam, now = new Date()) {
   return !!t && (t.hour < 7 || t.hour >= 19);
 }
 
-/** Session-only time-of-day rules for auto-rotation: Skip sleeping cams is on and Only daytime is off by default. */
+/** Session-only time-of-day rules for auto-rotation. The Cams sheet's one Time of day control maps onto them:
+ *  Skip night (the default) is skipSleeping on, Daytime adds onlyDaytime, All hours turns both off. */
 export const DEFAULT_TIME_RULES = Object.freeze({ skipSleeping: true, onlyDaytime: false });
 
 /** True when the time-of-day rules let this cam take part in auto-rotation right now. Play now and Pin ignore this. */
