@@ -29,14 +29,16 @@ with sync_playwright() as p:
     check("remote visible", pg.is_visible("#remote"))
     expect=[('#remote [data-cmd="next"]',{'type':'next'}),('#remote [data-cmd="prev"]',{'type':'prev'}),('#remote [data-cmd="pin"]',{'type':'pin','value':True}),
             ('#remote [data-cmd="play"]',{'type':'pause','value':True}),('#remote [data-cmd="play"]',{'type':'pause','value':False})]
-    # Interval lives in the Cams sheet, volume, mute and next mix in the Mix sheet (both open over the remote).
-    cams=[('#cams-interval',{'type':'interval','value':30}),('#cams-list [data-action="watch"]',None)]
+    # Interval lives in Rotation settings (from the Cams dock), volume, mute and next mix in the Mix sheet (both open over the remote).
+    cams=[('#panel-cams [data-action="open-settings"]',[]),('#cams-interval [data-value="30"]',{'type':'interval','value':30}),
+          ('#rotation-settings .settings-done',[]),('#cams-list [data-action="watch"]',None)]
     music=[('#music-mute',{'type':'mute','value':True}),('#music-mute',{'type':'mute','value':False}),('#music-next',{'type':'nextMix'}),('#mix-list .mix-btn',None)]
     def tap(sel,exp):
         pg.evaluate("()=>__mockCast.sent.length=0")
         pg.locator(sel).first.tap(); pg.wait_for_timeout(120)
         got=[json.loads(m['data']) for m in pg.evaluate("()=>__mockCast.sent")]
         if exp is None: check(f"tap {sel} -> {got}", len(got)==1 and got[0]['type'] in ('mix','cam') and got[0].get('id'))
+        elif exp == []: check(f"tap {sel} -> nothing sent ({got})", got==[])
         else: check(f"tap {sel} -> {exp}", got==[exp])
     for sel,exp in expect: tap(sel,exp)
     for opener,rows in [('open-cams',cams),('open-music',music)]:

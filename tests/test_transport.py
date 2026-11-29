@@ -311,7 +311,7 @@ with sync_playwright() as p:
     tap(pg, "#bar [data-action=play-pause]")
     pg.wait_for_timeout(200)
     pg.evaluate("()=>{__windowSeat.state.pausedRemaining=58000}")  # paused just after a rotation at 60s
-    pg.evaluate("()=>document.querySelector('[data-action=interval]').click()")
+    pg.evaluate("()=>document.querySelector('[data-action=set-interval][data-value=\"30\"]').click()")  # Rotation settings: 30 s
     pg.wait_for_timeout(150)
     check("phone interval: toggled to 30s while paused", pg.evaluate("()=>__windowSeat.state.intervalSec") == 30 and ws("feedPaused") is True)
     tap(pg, "#bar [data-action=play-pause]")
@@ -330,7 +330,7 @@ with sync_playwright() as p:
     r = remaining()
     check(f"phone lite: after resume the next swap is about 60s away, not 5s ({r}ms)", ws("feedPaused") is False and 58000 <= r <= 60000)
     pg.evaluate("()=>document.querySelector('#cams-lite').click()")
-    pg.evaluate("()=>document.querySelector('[data-action=interval]').click()")
+    pg.evaluate("()=>document.querySelector('[data-action=set-interval][data-value=\"60\"]').click()")  # Rotation settings: 60 s
     pg.wait_for_timeout(150)
     check("phone interval: restored to 60s, Lite off", pg.evaluate("()=>__windowSeat.state.intervalSec===60 && !__windowSeat.state.lite"))
 

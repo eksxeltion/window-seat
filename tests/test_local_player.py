@@ -13,7 +13,7 @@ if base.endswith(".html"):
 here = os.path.dirname(os.path.abspath(__file__))
 FAKE_YT = open(os.path.join(here, "fake_youtube.js")).read()
 MOCK = open(os.path.join(here, "mock_cast_sender.js")).read()
-BUILD = "2026-11-20.35"
+BUILD = "2026-11-28.36"
 TAGLINE = "Live windows onto the world, with soft music, made for your TV."
 PNG = base64.b64decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==")
 # Every page denies the Fullscreen API: the player must stay full bleed and keep playing anyway.
@@ -205,7 +205,7 @@ with sync_playwright() as p:
     check("player: no Cast status clutter on the glass when nothing is wrong", not pg.is_visible("#bar .bar-status"))
     order = pg.evaluate("()=>[...document.querySelectorAll('#bar .lp-transport [data-action]')].map(b=>b.dataset.action)")
     check(f"player: transport row is only prev, play-pause, next ({order})", order == ["prev", "play-pause", "next"])
-    check("player: Interval and Lite are not in the primary transport", pg.locator("#bar [data-action=interval], #bar [data-action=lite]").count() == 0 and pg.locator("#panel-cams [data-action=interval]").count() == 1 and pg.locator("#panel-cams [data-action=lite]").count() == 1)
+    check("player: Interval and Lite are not in the primary transport", pg.locator("#bar [data-action=interval], #bar [data-action=set-interval], #bar [data-action=lite]").count() == 0 and pg.locator("#rotation-settings [data-action=set-interval]").count() == 2 and pg.locator("#rotation-settings [data-action=lite]").count() == 1)
     small = pg.evaluate("()=>[...document.querySelectorAll('#player-top button, #bar button, #chrome-toggle')].filter(b=>b.offsetParent).map(b=>{const r=b.getBoundingClientRect(); return [b.id||b.dataset.action||b.className, r.width, r.height]}).filter(x=>x[1]<48||x[2]<40)")
     check(f"player: controls have 48px hit targets ({small})", small == [] or all(x[0] == "pin-pill" for x in small))
     fab = box(pg, "#chrome-toggle")

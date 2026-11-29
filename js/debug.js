@@ -238,6 +238,7 @@ export function setDebug(value) {
   const next = !!value;
   if (next === on) return;
   on = next;
+  document.body.classList.toggle("debug-on", on); // the remote's one-line Cast details show only in Debug mode
   const toggle = document.getElementById("debug-toggle");
   if (toggle) toggle.checked = on;
   clearInterval(timer);

@@ -1,5 +1,5 @@
-"""Cams sheet country sections: order and counts, open or closed saved per country, the Playing section opening on its own,
-search, bulk Add all / Remove all with Undo, and the rows still working inside a section (local player and casting remote).
+"""Cams sheet region sections (Rams v1): one flat list under four region headings in list order, nothing to open or close,
+search, All and None on the cams shown with Undo, and the rows working under a heading (local player and casting remote).
 No live sheet: gviz is aborted, so the built-in list (or a saved copy) is used.
 Usage: test_cam_sections.py BASE_URL   (the site root, for example http://localhost:8000/)"""
 import sys, os, json
@@ -63,28 +63,6 @@ def close_cams(pg):
     pg.wait_for_selector("#panel-cams", state="hidden")
 
 
-def sec(c):
-    return f'#cams-list .cam-country[data-country="{c}"]'
-
-
-def head(c):
-    return f'#cams-list .cam-country-head[data-country="{c}"]'
-
-
-def is_open(pg, c):
-    return pg.get_attribute(head(c), "aria-expanded") == "true"
-
-
-def settle(pg):
-    pg.wait_for_timeout(280)  # the 200ms height animation
-
-
-def open_section(pg, c):
-    if not is_open(pg, c):
-        pg.click(head(c))
-        settle(pg)
-
-
 def row(cid):
     return f'#cams-list .cam-row[data-id="{cid}"]'
 
@@ -93,8 +71,12 @@ def checked(pg, cid):
     return pg.get_attribute(f'{row(cid)} [data-action="toggle-cam"]', "aria-checked") == "true"
 
 
-def count_text(pg, c):
-    return pg.text_content(f"{head(c)} .cc-count")
+def region_of(pg, cid):
+    return pg.evaluate("(id)=>document.querySelector(`#panel-cams .cam-row[data-id=\"${id}\"]`).closest('.cam-region')?.dataset.region || ''", cid)
+
+
+def visible_rows(pg):
+    return pg.evaluate("()=>[...document.querySelectorAll('#cams-list .cam-row')].filter(r=>!r.hidden && r.offsetParent!==null).map(r=>r.dataset.id)")
 
 
 def in_view(pg, selector):
@@ -102,9 +84,8 @@ def in_view(pg, selector):
       return r.height>0 && r.top>=b.top-1 && r.bottom<=b.bottom+1}""", selector)
 
 
-def play_cam(pg, cid, country, remote=False):
-    """Play a cam from its row (opening its section first) and wait until it is the one showing."""
-    open_section(pg, country)
+def play_cam(pg, cid, remote=False):
+    """Play a cam with a tap on its row and wait until it is the one showing."""
     pg.click(f"{row(cid)} [data-action=watch]")
     if remote:
         pg.wait_for_timeout(150)
@@ -138,107 +119,60 @@ with sync_playwright() as p:
         pg.wait_for_timeout(800)
         return pg
 
-    # ------------------------------------------------------------ 1. order, counts, chrome
+    # ------------------------------------------------------------ 1. order, headings, no accordions
     pg = phone()
-    cams = pg.evaluate("async()=>(await import('/js/data.js')).CAMS.map(c=>({id:c.id,country:c.country,default:!!c.default,title:c.title,city:c.city,region:c.region||'',type:c.type||'',tags:c.tags||[]}))")
-    order = []
-    for c in cams:
-        if c["country"] not in order:
-            order.append(c["country"])
-    sizes = {c: sum(1 for x in cams if x["country"] == c) for c in order}
+    cams = pg.evaluate("""async()=>{const {regionOf}=await import('/js/regions.js'); return (await import('/js/data.js')).CAMS.map(c=>({id:c.id,country:c.country,default:!!c.default,
+      title:c.title,city:c.city,region:c.region||'',type:c.type||'',tags:c.tags||[],r:regionOf(c)}))}""")
+    regions = ["Japan", "Asia Pacific", "Europe", "Americas"]
+    have = [r for r in regions if any(c["r"] == r for c in cams)]
     check("started", start(pg))
     open_cams(pg)
-    names = pg.evaluate("()=>[...document.querySelectorAll('#cams-list .cam-country')].map(s=>s.dataset.country)")
-    check(f"sections follow CAMS first-seen country order ({names})", names == order and names[0] == "Japan" and len(names) == 9)
-    check("every row is in the DOM under #cams-list .cam-row (44)", pg.locator("#cams-list .cam-row").count() == 44)
-    counts = pg.evaluate("()=>[...document.querySelectorAll('#cams-list .cc-count')].map(n=>n.textContent)")
-    want_counts = [f"{sum(1 for x in cams if x['country'] == c and x['default'])} of {sizes[c]} in rotation" for c in order]
-    check(f"counts read 'N of M in rotation' from the checked cams ({counts})", counts == want_counts)
-    check("Japan counts 27 of 28 (one archive cam is off by default) and Italy 3 of 3", count_text(pg, "Japan") == "27 of 28 in rotation" and count_text(pg, "Italy") == "3 of 3 in rotation")
-    pg.click(f"{head('Japan')}")
-    settle(pg)
-    pg.evaluate("()=>document.querySelector('#panel-cams .panel-body').scrollTop=0")
-    pg.wait_for_timeout(250)
-    chrome = pg.evaluate("""()=>{const h=document.querySelector('#cams-list .cam-country-head[data-country=Japan]'); const cs=getComputedStyle(h); const n=getComputedStyle(h.querySelector('.cc-name')); const c=getComputedStyle(h.querySelector('.cc-meta'));
-      const secs=[...document.querySelectorAll('#cams-list .cam-country')]; const a=secs[0].getBoundingClientRect(), b2=secs[1].getBoundingClientRect(); const cr=getComputedStyle(secs[0]).borderRadius;
-      return {h: h.getBoundingClientRect().height, w: h.getBoundingClientRect().width===secs[0].getBoundingClientRect().width-2, tag: h.tagName, name: [n.fontSize, n.fontWeight, n.lineHeight], meta: [c.fontSize, c.fontWeight, c.lineHeight, c.fontVariantNumeric], gap: b2.top-a.bottom, radius: cr,
-        controls: h.getAttribute('aria-controls'), region: document.getElementById(h.getAttribute('aria-controls')).getAttribute('role'), by: document.getElementById(h.getAttribute('aria-controls')).getAttribute('aria-labelledby')===h.id,
-        sticky: getComputedStyle(h.parentElement).position, chev: h.querySelector('.cc-chevron').getBoundingClientRect().width, flag: /\\p{Regional_Indicator}/u.test(h.textContent)}}""")
-    check(f"header: 56px button, name 16/24 600, count 14/20 500 tabular, 24px chevron, 24px between sections, radius 16, sticky ({chrome})",
-          chrome["h"] == 56 and chrome["tag"] == "BUTTON" and chrome["name"] == ["16px", "600", "24px"] and chrome["meta"][:3] == ["14px", "500", "20px"] and "tabular-nums" in chrome["meta"][3]
-          and chrome["gap"] == 24 and chrome["radius"] == "16px" and chrome["sticky"] == "sticky" and chrome["chev"] == 24 and not chrome["flag"] and chrome["region"] == "region" and chrome["by"])
-    check("tapping the header closed Japan", not is_open(pg, "Japan"))
-    tc = next(c for c in order if not is_open(pg, c))  # a closed section (the Playing one is always open)
-    chev = lambda: pg.evaluate("(c)=>getComputedStyle(document.querySelector(`#cams-list .cam-country[data-country=\"${c}\"] .cc-chevron`)).transform", tc)
-    rot = chev()
-    open_section(pg, tc)
-    rot_open = chev()
-    check(f"chevron rotates 180deg when open ({rot} -> {rot_open})", rot in ("none", "matrix(1, 0, 0, 1, 0, 0)") and rot_open.startswith("matrix(-1"))
-    check("a collapsed section's rows are not visible, an open one's are", not pg.is_visible(f"{sec(next(c for c in order if c != tc and not is_open(pg, c)))} .cam-row") and pg.is_visible(f"{sec(tc)} .cam-row"))
-    anim = pg.evaluate("()=>{const b=getComputedStyle(document.querySelector('#cams-list .cam-country-body')); return [b.transitionDuration, b.transitionTimingFunction]}")
-    check(f"height animates 200ms with cubic-bezier(0.05, 0.7, 0.1, 1) ({anim})", "0.2s" in anim[0] and "cubic-bezier(0.05, 0.7, 0.1, 1)" in anim[1])
+    names = pg.evaluate("()=>[...document.querySelectorAll('#cams-list .cam-region')].filter(s=>!s.hidden).map(s=>s.querySelector('.cam-region-title').textContent)")
+    check(f"headings: the regions with cams, in the fixed order ({names})", names == have and names[0] == "Japan")
+    check("headings: every region section is in the DOM, none extra", pg.evaluate("()=>[...document.querySelectorAll('#cams-list .cam-region')].map(s=>s.dataset.region)") == regions)
+    check(f"rows: every cam is in the DOM under #cams-list .cam-row ({len(cams)})", pg.locator("#cams-list .cam-row").count() == len(cams))
+    for r in have:
+        ids = pg.evaluate("(r)=>[...document.querySelectorAll(`#cams-list .cam-region[data-region=\"${r}\"] .cam-row`)].map(x=>x.dataset.id)", r)
+        check(f"rows: {r} keeps the list order ({len(ids)})", ids == [c["id"] for c in cams if c["r"] == r])
+    check("no country accordions, no open/close buttons, no saved open state",
+          pg.locator("#cams-list .cam-country, #cams-list .cam-country-head, #cams-list [aria-expanded]").count() == 0
+          and pg.evaluate("()=>localStorage.getItem('windowSeat.camsOpen')") is None)
+    look = pg.evaluate("()=>{const t=document.querySelector('#cams-list .cam-region-title'); return [t.tagName, getComputedStyle(t).position]}")
+    check(f"headings are typographic h3s, not sticky buttons ({look})", look[0] == "H3" and look[1] != "sticky")
+    check("count: the standalone line has no trailing period and reads 'N in rotation'", pg.evaluate("()=>/^\\d+ in rotation(\\. \\d+ asleep\\.)?$/.test(document.querySelector('#cams-count').textContent)"))
     pg.context.close()
 
-    # ------------------------------------------------------------ 2. default and saved open / closed
-    pg = phone()
-    check("fresh: started", start(pg))
-    open_cams(pg)
-    playing_country = pg.evaluate("()=>document.querySelector('#cams-list .cam-row.is-current').closest('.cam-country').dataset.country")
-    want = {c: (c == "Japan" or c == playing_country) for c in order}
-    check(f"default: Japan and the Playing cam's section ({playing_country}) open, the rest collapsed", {c: is_open(pg, c) for c in order} == want)
-    picks = [c for c in order if c not in (playing_country, "Japan")][:2]
-    for c in picks:
-        open_section(pg, c)
-    pg.click(head("Japan"))
-    settle(pg)
-    saved = pg.evaluate("()=>JSON.parse(localStorage.getItem('windowSeat.camsOpen'))")
-    check(f"saved under windowSeat.camsOpen ({saved})", saved.get("Japan") is False and all(saved.get(c) is True for c in picks))
-    pg.reload()
-    pg.wait_for_timeout(800)
-    check("reload: started", start(pg))
-    open_cams(pg)
-    pc = pg.evaluate("()=>document.querySelector('#cams-list .cam-row.is-current').closest('.cam-country').dataset.country")
-    state = {c: is_open(pg, c) for c in order}
-    exp = {c: (c == pc or c in picks) for c in order}
-    check(f"reload: open/closed survives, only the Playing section ({pc}) is forced open ({state})", state == exp)
-    check("reload: Japan stays closed when the Playing cam is elsewhere (or is open because it plays)", is_open(pg, "Japan") == (pc == "Japan"))
-    pg.context.close()
-
-    # ------------------------------------------------------------ 3. the Playing section opens on its own and scrolls into view
+    # ------------------------------------------------------------ 2. the playing cam is easy to find
     pg = phone()
     check("playing: started", start(pg))
     open_cams(pg)
-    check("playing: play the Paris cam from its row", play_cam(pg, EIFFEL, "France"))
-    check("playing: the Playing section is open and the row is in view on open", is_open(pg, "France") and in_view(pg, row(EIFFEL)))
-    pg.click(head("France"))
-    settle(pg)
-    check("playing: tapping the header closes it (saved collapsed)", not is_open(pg, "France") and pg.evaluate("()=>JSON.parse(localStorage.getItem('windowSeat.camsOpen')).France") is False)
-    check("playing: a small accent dot marks the collapsed Playing section", pg.is_visible(f"{head('France')} .cc-dot") and pg.evaluate("()=>getComputedStyle(document.querySelector('#cams-list .cc-dot:not([hidden])')).backgroundColor") == "rgb(47, 111, 138)")
-    pg.click("#panel-cams [data-action=close-panel]")
-    pg.wait_for_selector("#panel-cams", state="hidden")
-    open_cams(pg)
-    check("playing: reopening forces France open even though it was saved collapsed, and scrolls it into view", is_open(pg, "France") and in_view(pg, row(EIFFEL)))
-    check("playing: the saved choice itself is untouched", pg.evaluate("()=>JSON.parse(localStorage.getItem('windowSeat.camsOpen')).France") is False)
+    paris = next(c["id"] for c in cams if c["id"] == EIFFEL)
+    check("playing: play the Paris cam from its row", play_cam(pg, paris))
+    check("playing: it is under Europe and marked Playing", region_of(pg, EIFFEL) == "Europe" and pg.is_visible(f"{row(EIFFEL)} .badge-now"))
+    check("playing: Now playing names it", pg.text_content("#cams-now-title") == next(c["title"] for c in cams if c["id"] == EIFFEL))
+    pg.evaluate("()=>{document.querySelector('#panel-cams .panel-body').scrollTop=0}")
+    pg.click("#cams-jump")
+    pg.wait_for_timeout(700)
+    check("playing: jump-to scrolls its row into view", in_view(pg, row(EIFFEL)))
     pg.context.close()
 
-    # ------------------------------------------------------------ 4. rows inside a section: local player
+    # ------------------------------------------------------------ 3. rows: local player
     pg = phone()
     check("local: started", start(pg))
     open_cams(pg)
-    open_section(pg, "Japan")
     before = checked(pg, SHINJUKU)
     pg.click(f"{row(SHINJUKU)} [data-action=toggle-cam]")
-    check("local: the rotation checkbox in a section toggles", checked(pg, SHINJUKU) != before and not ws(pg, f"isEnabled('{SHINJUKU}')") and count_text(pg, "Japan") == "26 of 28 in rotation")
+    check("local: the rotation checkbox toggles", checked(pg, SHINJUKU) != before and not ws(pg, f"isEnabled('{SHINJUKU}')"))
     pg.click(f"{row(SHINJUKU)} [data-action=toggle-cam]")
-    check("local: and toggles back", checked(pg, SHINJUKU) and count_text(pg, "Japan") == "27 of 28 in rotation")
-    check("local: play now from a section row", play_cam(pg, SHINJUKU, "Japan"))
+    check("local: and toggles back", checked(pg, SHINJUKU))
+    check("local: play now from a row", play_cam(pg, SHINJUKU))
     close_cams(pg)
     pg.click("#pin-pill")
     check("local: pin from the player still works", ws(pg, "pinned()") is True)
     pg.click("#pin-pill")
     pg.context.close()
 
-    # ------------------------------------------------------------ 4b. rows inside a section: casting remote
+    # ------------------------------------------------------------ 3b. rows: casting remote
     pg = phone()
     check("remote: started", start(pg))
     pg.evaluate("()=>__mockCast.start()")
@@ -246,65 +180,53 @@ with sync_playwright() as p:
     pg.evaluate("()=>__mockCast.reply({type:'state',camId:'" + SHINJUKU + "',camTitle:'Shinjuku',mixId:'nCtOCLv6eFY',mixTitle:'X',pinned:false,interval:60,volume:60,muted:false,paused:false})")
     pg.wait_for_timeout(200)
     open_cams(pg, remote=True)
-    check("remote: the TV's cam is in an open, in-view section", is_open(pg, "Japan") and in_view(pg, row(SHINJUKU)))
-    open_section(pg, "Italy")
-    ital = pg.evaluate("()=>document.querySelector('#cams-list .cam-country[data-country=Italy] .cam-row').dataset.id")
+    check("remote: the TV's cam is marked Playing and Now playing names it", pg.get_attribute(row(SHINJUKU), "class").find("is-current") >= 0 and pg.text_content("#cams-now-title") == "Shinjuku Station")
+    ital = next(c["id"] for c in cams if c["country"] == "Italy")
     pg.evaluate("()=>__mockCast.sent.length=0")
     pg.click(f"{row(ital)} [data-action=toggle-cam]")
     msgs = [json.loads(m["data"]) for m in pg.evaluate("()=>__mockCast.sent")]
     cm = [m for m in msgs if m.get("type") == "cams"]
-    check(f"remote: unchecking a cam in a section sends the pool to the TV ({len(cm)})", len(cm) == 1 and ital not in cm[0]["ids"] and not checked(pg, ital))
+    check(f"remote: unchecking a cam sends the pool to the TV with both time flags ({len(cm)})", len(cm) == 1 and ital not in cm[0]["ids"] and not checked(pg, ital)
+          and cm[0].get("skipSleeping") is True and cm[0].get("onlyDaytime") is False)
     pg.evaluate("()=>__mockCast.sent.length=0")
     pg.click(f"{row(ital)} [data-action=watch]")
     pg.wait_for_timeout(200)
     msgs = [json.loads(m["data"]) for m in pg.evaluate("()=>__mockCast.sent")]
-    check("remote: play now from a section row plays on the TV", any(m.get("type") == "cam" and m.get("id") == ital for m in msgs))
+    check("remote: a row tap plays on the TV, does not pin, leaves the check", any(m.get("type") == "cam" and m.get("id") == ital for m in msgs)
+          and not any(m.get("type") == "pin" for m in msgs) and not checked(pg, ital))
     pg.context.close()
 
-    # ------------------------------------------------------------ 5. search
+    # ------------------------------------------------------------ 4. search
     pg = phone()
     check("search: started", start(pg))
     open_cams(pg)
-    pg.evaluate("()=>document.querySelector('#panel-cams .panel-body').scrollTop=0")
-    check("search: the field sits above the sections", pg.evaluate("()=>document.querySelector('#cams-search').getBoundingClientRect().bottom <= document.querySelector('#cams-list').getBoundingClientRect().top"))
-    open_section(pg, "Italy")  # saved open, to be ignored while searching and back afterwards
-    pg.click(head("Italy"))
-    settle(pg)
-    before = {c: is_open(pg, c) for c in order}
+    check("search: the field sits in the bottom dock, below the list", pg.evaluate("()=>document.querySelector('#cams-search').getBoundingClientRect().top >= document.querySelector('#panel-cams .panel-body').getBoundingClientRect().bottom - 1"))
     q = "harbor"
-
-    def matches(c):
-        return sum(1 for x in cams if x["country"] == c and q in " ".join([x["title"], x["city"], x["region"], x["country"], x["type"], *x["tags"]]).lower())
-    exp_counts = {c: matches(c) for c in order}
+    exp = [c["id"] for r in regions for c in cams if c["r"] == r and q in " ".join([c["title"], c["city"], c["region"], c["country"], c["type"], *c["tags"]]).lower()]
     pg.fill("#cams-search", q)
     pg.wait_for_timeout(300)
-    vis = {c: pg.is_visible(sec(c)) for c in order}
-    check(f"search '{q}': only sections with matches show ({exp_counts})", vis == {c: n > 0 for c, n in exp_counts.items()} and sum(vis.values()) >= 2)
-    check("search: every section with matches is open, whatever was saved", all(is_open(pg, c) for c in order if exp_counts[c]))
-    heads = {c: count_text(pg, c) for c in order if exp_counts[c]}
-    check(f"search: header counts read 'N matches' ({heads})", all(t == (f"{exp_counts[c]} matches" if exp_counts[c] != 1 else "1 match") for c, t in heads.items()) and any(t.endswith("matches") for t in heads.values()))
-    shown = pg.evaluate("()=>[...document.querySelectorAll('#cams-list .cam-row')].filter(r=>!r.hidden).length")
-    check(f"search: only the matching rows show ({shown})", shown == sum(exp_counts.values()))
-    check("search: no empty line while there are matches and no Add all control", not pg.is_visible("#cams-empty") and not pg.is_visible(f"{sec('Japan')} [data-action=bulk-country]"))
-    pg.click('#cams-quick [data-group="country:Japan"]')
-    check("search: quick picks still change checks only, not which rows show", pg.evaluate("()=>[...document.querySelectorAll('#cams-list .cam-row')].filter(r=>!r.hidden).length") == shown)
-    pg.click('#cams-quick [data-group="all"]')
-    pg.fill("#cams-search", "")
-    pg.wait_for_timeout(300)
-    after = {c: is_open(pg, c) for c in order}
-    check(f"search: clearing restores the saved open/closed state ({after})", after == before and all(pg.is_visible(sec(c)) for c in order))
+    vis = visible_rows(pg)
+    check(f"search '{q}': only the matching rows show, by region then list order ({len(vis)} of {len(exp)})", vis == exp and len(exp) >= 2)
+    secs = pg.evaluate("()=>[...document.querySelectorAll('#cams-list .cam-region')].filter(s=>!s.hidden).map(s=>s.dataset.region)")
+    check(f"search: only regions with matches show ({secs})", set(secs) == {c["r"] for c in cams if c["id"] in exp})
+    check(f"search: the list line says N cams match ({pg.text_content('#cams-shown')!r})", pg.text_content("#cams-shown") == f"{len(exp)} cams match")
+    check("search: the type shows on rows while searching", pg.is_visible(f"{row(exp[0])} .cam-type"))
+    check("search: the clear control shows", pg.is_visible('#panel-cams [data-action="clear-search"]'))
+    check("search: no empty line while there are matches", not pg.is_visible("#cams-empty"))
     pg.fill("#cams-search", "zzzq")
     pg.wait_for_timeout(200)
-    check(f"search: empty line reads No cams match \"zzzq\" ({pg.text_content('#cams-empty')!r})", pg.is_visible("#cams-empty") and pg.text_content("#cams-empty") == 'No cams match "zzzq"' and not any(pg.is_visible(sec(c)) for c in order))
+    check(f"search: empty line reads No cams match \"zzzq\" ({pg.text_content('#cams-empty')!r})", pg.is_visible("#cams-empty") and pg.text_content("#cams-empty") == 'No cams match "zzzq"' and not visible_rows(pg))
+    check("search: All and None are disabled with nothing shown", pg.is_disabled("#cams-all") and pg.is_disabled("#cams-none"))
     pg.fill("#cams-search", "  ZZZQ ")
     check("search: the empty line shows the query as typed, trimmed", pg.text_content("#cams-empty") == 'No cams match "ZZZQ"')
-    pg.fill("#cams-search", "")
+    pg.click('#panel-cams [data-action="clear-search"]')
+    check("search: clear empties the field and shows every row", pg.input_value("#cams-search") == "" and len(visible_rows(pg)) == len(cams))
     pg.focus("#cams-search")
     pg.keyboard.type("m n p")
     check("search: typing letters does not trigger player shortcuts or close the sheet", pg.is_visible("#panel-cams") and pg.input_value("#cams-search") == "m n p" and not ws(pg, "pinned()"))
     pg.context.close()
 
-    # ------------------------------------------------------------ 6. bulk Add all / Remove all and Undo
+    # ------------------------------------------------------------ 5. All and None on the cams shown, with Undo
     pg = phone("localStorage.setItem('windowSeat.sheetConfig', " + json.dumps(json.dumps(SAVED)) + ")")
     check("bulk: started", start(pg))
     pg.evaluate("()=>__mockCast.start()")
@@ -312,142 +234,86 @@ with sync_playwright() as p:
     pg.evaluate("()=>__mockCast.reply({type:'state',camId:'" + SHINJUKU + "',camTitle:'S',mixId:'nCtOCLv6eFY',mixTitle:'X',pinned:false,interval:60,volume:60,muted:false,paused:false})")
     pg.wait_for_timeout(200)
     open_cams(pg, remote=True)
-    check("bulk: saved copy gives Japan and France sections", pg.evaluate("()=>[...document.querySelectorAll('#cams-list .cam-country')].map(s=>s.dataset.country)") == ["Japan", "France"])
-    open_section(pg, "France")
-    bulk = lambda c: f"{sec(c)} [data-action=bulk-country]"
-    check("bulk: every cam on reads 'Remove all'", pg.text_content(bulk("Japan")) == "Remove all" and pg.text_content(bulk("France")) == "Remove all")
+    check("bulk: saved copy gives Japan and Europe headings", pg.evaluate("()=>[...document.querySelectorAll('#cams-list .cam-region')].filter(s=>!s.hidden).map(s=>s.dataset.region)") == ["Japan", "Europe"])
+    pg.click("#cams-f-region")
+    pg.click('#cams-filter-menu [data-value="Japan"]')
     pg.evaluate("()=>__mockCast.sent.length=0")
-    pg.click(bulk("Japan"))
-    check("bulk: Remove all unchecks the section", not checked(pg, SHINJUKU) and not checked(pg, "Yzl9offu5g8") and checked(pg, EIFFEL) and count_text(pg, "Japan") == "0 of 2 in rotation")
-    check("bulk: a zero count uses the tertiary ink", pg.evaluate("()=>getComputedStyle(document.querySelector('#cams-list .cam-country[data-country=Japan] .cc-count')).color") == "rgb(90, 107, 118)")
+    pg.click("#cams-none")
+    check("bulk: None inside Region: Japan unchecks only the Japan cams", not checked(pg, SHINJUKU) and not checked(pg, "Yzl9offu5g8") and ws(pg, f"isEnabled('{EIFFEL}')"))
     snack = pg.text_content("#cams-snack-text")
-    check(f"bulk: snackbar says '2 Japan cams removed.' with Undo ({snack})", pg.is_visible("#cams-snack") and snack == "2 Japan cams removed." and pg.is_visible("#cams-snack [data-action=undo-bulk]"))
+    check(f"bulk: snackbar says '2 cams removed.' with Undo ({snack})", pg.is_visible("#cams-snack") and snack == "2 cams removed." and pg.is_visible("#cams-snack [data-action=undo-bulk]"))
     msgs = [json.loads(m["data"]) for m in pg.evaluate("()=>__mockCast.sent")]
     cm = [m for m in msgs if m.get("type") == "cams"]
     check(f"bulk: one pool message to the TV, the setManyEnabled path ({len(cm)})", len(cm) == 1 and SHINJUKU not in cm[0]["ids"] and EIFFEL in cm[0]["ids"])
-    check("bulk: the button now reads 'Add all to rotation'", pg.text_content(bulk("Japan")) == "Add all to rotation")
     pg.click("#cams-snack [data-action=undo-bulk]")
-    check("bulk: Undo restores the previous checks and hides the snackbar", checked(pg, SHINJUKU) and checked(pg, "Yzl9offu5g8") and not pg.is_visible("#cams-snack") and count_text(pg, "Japan") == "2 of 2 in rotation")
-    pg.click(row(SHINJUKU) + " [data-action=toggle-cam]")  # now Japan is 1 of 2
-    pg.click(bulk("Japan"))
-    check(f"bulk: Add all on a partly checked section adds the rest, singular line ({pg.text_content('#cams-snack-text')!r})", pg.text_content("#cams-snack-text") == "1 Japan cam added." and checked(pg, SHINJUKU))
+    check("bulk: Undo restores the previous checks and hides the snackbar", checked(pg, SHINJUKU) and checked(pg, "Yzl9offu5g8") and not pg.is_visible("#cams-snack"))
+    pg.click(row(SHINJUKU) + " [data-action=toggle-cam]")  # Japan is now 1 of 2
+    pg.click("#cams-all")
+    check(f"bulk: All on a partly checked view adds the rest, singular line ({pg.text_content('#cams-snack-text')!r})", pg.text_content("#cams-snack-text") == "1 cam added." and checked(pg, SHINJUKU))
     pg.click("#cams-snack [data-action=undo-bulk]")
-    check("bulk: Undo of an Add all unchecks only the cam it added, the first stays checked", not checked(pg, SHINJUKU) and checked(pg, "Yzl9offu5g8") and not pg.is_visible("#cams-snack"))
-    pg.click(bulk("Japan"))
-    pg.click(bulk("France"))
-    check(f"bulk: one pending Undo at a time, the newest wins ({pg.text_content('#cams-snack-text')!r})", pg.text_content("#cams-snack-text") == "1 France cam removed." and pg.locator("#cams-snack").count() == 1)
+    check("bulk: Undo of an All unchecks only the cam it added", not checked(pg, SHINJUKU) and checked(pg, "Yzl9offu5g8") and not pg.is_visible("#cams-snack"))
+    pg.click("#cams-all")
+    pg.click("#cams-all")
+    check(f"bulk: All with every shown cam on changes nothing and says so ({pg.text_content('#toast')!r})", "already in rotation" in (pg.text_content("#toast") or ""))
+    pg.click("#cams-f-region")
+    pg.click('#cams-filter-menu [data-value="Europe"]')
+    pg.click("#cams-none")
+    check(f"bulk: one pending Undo at a time, the newest wins ({pg.text_content('#cams-snack-text')!r})", pg.text_content("#cams-snack-text") == "1 cam removed." and pg.locator("#cams-snack").count() == 1)
     pg.evaluate("()=>__mockCast.sent.length=0")
     pg.click("#cams-snack [data-action=undo-bulk]")
     cm = [json.loads(m["data"]) for m in pg.evaluate("()=>__mockCast.sent")]
     cm = [m for m in cm if m.get("type") == "cams"]
     check(f"bulk: Undo sends the restored pool to the TV once ({len(cm)})", len(cm) == 1 and EIFFEL in cm[0]["ids"])
-    check("bulk: that Undo only restores France", checked(pg, EIFFEL) and checked(pg, SHINJUKU))
-    pg.click(bulk("France"))
+    check("bulk: that Undo only restores Europe", checked(pg, EIFFEL) and checked(pg, SHINJUKU))
+    pg.click("#cams-none")
     pg.focus("#cams-snack [data-action=undo-bulk]")
     pg.wait_for_timeout(5400)
     still = pg.is_visible("#cams-snack")
     pg.wait_for_timeout(900)
     check(f"bulk: the snackbar stays about 6 seconds then goes ({still})", still and not pg.is_visible("#cams-snack"))
-    check("bulk: focus on Undo returns to the section button when it goes", pg.evaluate("()=>document.activeElement.dataset.action")  in ("bulk-country", "close-panel"))
+    check("bulk: focus on Undo returns to None when it goes", pg.evaluate("()=>document.activeElement.dataset.action") in ("cams-none", "close-panel"))
     check("bulk: Undo is a no-op once it is gone, checks stay", not checked(pg, EIFFEL))
     pg.context.close()
 
-    # ------------------------------------------------------------ 6b. whole-row toggle, play does not toggle, type-only subtitles
+    # ------------------------------------------------------------ 6. one row, two targets; quiet subtitles
     pg = phone()
     check("rowtap: started", start(pg))
     open_cams(pg)
-    open_section(pg, "Japan")
     tgl = f'{row(SHINJUKU)} [data-action="toggle-cam"]'
     box = lambda sel: pg.locator(sel).bounding_box()
-    r0 = box(row(SHINJUKU))
-    for label, pos in (("title", None), ("clock", None), ("left edge", {"x": 1, "y": r0["height"] / 2})):
-        before = checked(pg, SHINJUKU)
-        sel = {"title": f"{row(SHINJUKU)} .cam-title", "clock": f"{row(SHINJUKU)} .cam-clock"}.get(label, row(SHINJUKU))
-        pg.locator(sel).click(position=pos) if pos else pg.locator(sel).click()
-        check(f"rowtap: a tap on the {label} flips the check", checked(pg, SHINJUKU) != before)
-    pb = box(f"{row(SHINJUKU)} [data-action=watch]")
-    check(f"rowtap: the play hit area is 48dp ({pb['width']}x{pb['height']})", abs(pb["width"] - 48) < 0.6 and abs(pb["height"] - 48) < 0.6)
-    dot = box(f"{row(SHINJUKU)} .cam-play-dot")
-    check(f"rowtap: the visual play circle stays 32px ({dot['width']})", abs(dot["width"] - 32) < 0.6)
-    check("rowtap: one toggle control per row, play is not nested in it", pg.evaluate("(s)=>{const r=document.querySelector(s);return r.querySelectorAll('[data-action=toggle-cam]').length===1 && !r.querySelector('[data-action=toggle-cam] [data-action=watch]')}", row(SHINJUKU)))
+    cb = box(tgl)
+    check(f"rowtap: the checkbox hit area is at least 48dp ({cb['width']}x{cb['height']})", cb["width"] >= 47.5 and cb["height"] >= 47.5)
     before = checked(pg, SHINJUKU)
-    pg.click(f"{row(SHINJUKU)} [data-action=watch]")
-    ok = wait_until(pg, f"()=>__windowSeat.currentCamId()==='{SHINJUKU}' && !__windowSeat.state.pending", 6000)
+    pg.click(tgl)
+    check("rowtap: a tap on the checkbox flips the check", checked(pg, SHINJUKU) != before)
+    pg.click(tgl)
+    check("rowtap: one toggle and one play target per row, not nested, no play circle",
+          pg.evaluate("(s)=>{const r=document.querySelector(s);return r.querySelectorAll('[data-action=toggle-cam]').length===1 && r.querySelectorAll('[data-action=watch]').length===1 && !r.querySelector('[data-action=toggle-cam] [data-action=watch]') && !r.querySelector('.cam-play-dot')}", row(SHINJUKU)))
+    wb = box(f"{row(SHINJUKU)} [data-action=watch]")
+    rb = box(row(SHINJUKU))
+    check(f"rowtap: the play target is the rest of the row ({wb['width']} of {rb['width']})", wb["width"] >= rb["width"] - cb["width"] - 2 and wb["height"] >= 47.5)
+    other = next(c["id"] for c in cams if c["id"] != ws(pg, "currentCamId()") and c["country"] == "Japan")
+    before = checked(pg, other)
+    pg.locator(f"{row(other)} .cam-clock").click()
+    ok = wait_until(pg, f"()=>__windowSeat.currentCamId()==='{other}' && !__windowSeat.state.pending", 6000)
     open_cams(pg)
-    check("rowtap: play plays the cam and leaves the check alone", ok and checked(pg, SHINJUKU) == before)
-    for c in ("Japan", "France"):
-        open_section(pg, c)
-    wh = pg.evaluate("()=>[...document.querySelectorAll('#cams-list .cam-where')].map(x=>x.textContent)")
-    check("subtitle: inside a section it is the type only, no country", wh and all("·" not in w for w in wh) and "Street" in wh and "Harbor" in wh)
-    check("subtitle: Japan Street and France Harbor never appear", "Japan · Street" not in wh and "France · Harbor" not in wh)
-    check("copy: standalone count has no trailing period", not pg.text_content("#cams-count").endswith("."))
+    check("rowtap: a tap on the clock plays the cam and leaves the check alone", ok and checked(pg, other) == before and ws(pg, "pinned()") is False)
+    wh = pg.evaluate("()=>[...document.querySelectorAll('#cams-list .cam-row')].filter(r=>!r.hidden).map(r=>r.querySelector('.cam-where').textContent)")
+    check("subtitle: the city only, no country, no type", wh and all("·" not in w and "," not in w for w in wh) and "Tokyo" in wh
+          and pg.locator("#cams-list .cam-row .cam-type:not([hidden])").count() == 0)
     pg.context.close()
 
-    # ------------------------------------------------------------ 6c. pinned search, stuck headers
+    # ------------------------------------------------------------ 7. the dock stays put while the list scrolls
     pg = phone()
-    check("stuck: started", start(pg))
+    check("dock: started", start(pg))
     open_cams(pg)
-    pg.evaluate("()=>document.querySelector('#panel-cams .panel-body').scrollTop=0")
-    wait_until(pg, "()=>!document.querySelector('.cam-country.is-stuck')", 3000)
-    check("stuck: at the top no section is stuck, 16px radius, no hairline", pg.evaluate("()=>[...document.querySelectorAll('.cam-country')].every(s=>!s.classList.contains('is-stuck') && ['16px','16px 16px 16px 16px'].includes(getComputedStyle(s).borderRadius) && getComputedStyle(s.querySelector('.cam-country-title')).boxShadow==='none')"))
-    pg.evaluate("()=>{const b=document.querySelector('#panel-cams .panel-body'); b.scrollTo(0, document.querySelector('#cams-list').offsetTop + 300)}")
-    pg.wait_for_timeout(400)
-    st = pg.evaluate("""()=>{const s=document.querySelector('.cam-country.is-stuck'); if(!s) return null; const t=s.querySelector('.cam-country-title'); const cs=getComputedStyle(t);
-      const sr=document.querySelector('.cams-search').getBoundingClientRect(); return {bg:cs.backgroundColor, shadow:cs.boxShadow, tr:cs.borderRadius, sr:getComputedStyle(s).borderRadius, below: Math.abs(t.getBoundingClientRect().top-sr.bottom)<2.5,
-        canvas:getComputedStyle(document.documentElement).getPropertyValue('--color-canvas').trim()}}""")
-    check(f"stuck: a scrolled section is stuck, opaque canvas, hairline, square ({st})", st and st["bg"] == "rgb(243, 245, 247)" and st["shadow"] != "none" and st["tr"] == "0px" and st["sr"] == "0px" and st["below"])
-    sb = pg.evaluate("()=>document.querySelector('.cams-search').getBoundingClientRect().top - document.querySelector('#panel-cams .panel-body').getBoundingClientRect().top")
-    check(f"search: still pinned at the top of the scrolled sheet ({sb})", abs(sb) < 1.5 and pg.is_visible("#cams-search"))
-    pg.fill("#cams-search", "harbor")
+    pg.wait_for_timeout(500)  # the sheet's slide-in
+    d0 = pg.evaluate("()=>document.querySelector('#panel-cams .cams-dock').getBoundingClientRect().top")
     pg.evaluate("()=>{const b=document.querySelector('#panel-cams .panel-body'); b.scrollTo(0, b.scrollHeight)}")
     pg.wait_for_timeout(300)
-    check("search: the field and its query stay visible after scrolling matches", pg.is_visible("#cams-search") and pg.input_value("#cams-search") == "harbor" and in_view(pg, "#cams-search"))
-    # a header that is sliding out under the search (section end closer than a title height) is no longer stuck
-    pg.evaluate("""()=>{const b=document.querySelector('#panel-cams .panel-body'); const s=[...document.querySelectorAll('.cam-country')].find(x=>x.classList.contains('is-stuck')) || document.querySelector('.cam-country'); const p=document.querySelector('.cams-search').getBoundingClientRect().bottom; b.scrollTop += s.getBoundingClientRect().bottom - p - 20}""")
-    pg.wait_for_timeout(200)
-    check("stuck: a section ending within a title height of the pin is not stuck", pg.evaluate("""()=>[...document.querySelectorAll('.cam-country.is-stuck')].every(s=>Math.abs(s.querySelector('.cam-country-title').getBoundingClientRect().top-document.querySelector('.cams-search').getBoundingClientRect().bottom)<=1)"""))
-    pg.context.close()
-
-    # ------------------------------------------------------------ 7. screenshots (4, optional: WS_SHOT_DIR)
-    pg = phone()
-    check("shots: started", start(pg))
-    shot_dir = os.environ.get("WS_SHOT_DIR")
-    shot = lambda name: shot_dir and pg.screenshot(path=os.path.join(shot_dir, name))  # opt-in, so CI never needs a path
-    body_js = "document.querySelector('#panel-cams .panel-body')"
-    open_cams(pg)
-    pg.wait_for_timeout(400)
-    cur = ws(pg, "currentCamId()")
-    cc = pg.evaluate("(id)=>document.querySelector(`#cams-list .cam-row[data-id=\"${id}\"]`).closest('.cam-country').dataset.country", cur)
-    # collapsed-scrolled: the other sections are collapsed; scroll so one open section's header is pinned with its first row
-    # sliding under the opaque header
-    scroll_into = lambda c, dy: pg.evaluate("([c,dy])=>{const b=document.querySelector('#panel-cams .panel-body'); const s=document.querySelector(`#cams-list .cam-country[data-country=\"${c}\"]`); b.scrollTop += s.getBoundingClientRect().top - document.querySelector('.cams-search').getBoundingClientRect().bottom + dy}", [c, dy])
-    scroll_into(cc, 78)
-    ok = wait_until(pg, "()=>document.querySelectorAll('.cam-country.is-stuck').length===1", 3000)
-    check("shots: exactly one stuck header after scrolling", ok)
-    shot("cams-rams34-collapsed-scrolled.png")
-    # playing-collapsed: collapse the cam that is actually playing
-    pg.evaluate(f"()=>{body_js}.scrollTop=0")
-    check("shots: scrolling back to the top clears the stuck header", wait_until(pg, "()=>!document.querySelector('.cam-country.is-stuck')", 3000))
-    if is_open(pg, cc):
-        pg.click(head(cc)); settle(pg)
-    check("shots: playing country collapsed with its Playing dot visible", not is_open(pg, cc) and pg.evaluate("(c)=>!document.querySelector(`#cams-list .cam-country-head[data-country=\"${c}\"] .cc-dot`).hidden", cc))
-    pg.evaluate("(c)=>document.querySelector(`#cams-list .cam-country-head[data-country=\"${c}\"]`).scrollIntoView({block:'center'})", cc)
-    pg.wait_for_timeout(300)
-    shot("cams-rams34-playing-collapsed.png")
-    # searching
-    pg.fill("#cams-search", "harbor")
-    pg.wait_for_timeout(300)
-    scroll_into("Australia", 70)
-    wait_until(pg, "()=>document.querySelectorAll('.cam-country.is-stuck').length===1", 2000)
-    pg.wait_for_timeout(300)
-    check("shots: searching, field visible with its query", pg.input_value("#cams-search") == "harbor" and in_view(pg, "#cams-search"))
-    shot("cams-rams34-searching.png")
-    # empty
-    pg.fill("#cams-search", "zzzz")
-    pg.evaluate(f"()=>{body_js}.scrollTop=0")
-    pg.wait_for_timeout(300)
-    check("shots: empty state quotes the query", pg.text_content("#cams-empty") == 'No cams match "zzzz"')
-    shot("cams-rams34-empty.png")
+    d1 = pg.evaluate("()=>document.querySelector('#panel-cams .cams-dock').getBoundingClientRect().top")
+    check(f"dock: search and Settings stay at the bottom after scrolling ({d0} -> {d1})", abs(d0 - d1) < 1 and pg.is_visible("#cams-search") and pg.is_visible('#panel-cams [data-action="open-settings"]'))
+    check("dock: Now playing and the filters stay pinned at the top", pg.is_visible("#cams-now") and pg.is_visible("#cams-f-region"))
     pg.context.close()
     b.close()
 

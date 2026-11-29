@@ -8,6 +8,7 @@ import { CAST_APP, CAST_APP_ID, saveCastApp } from "./cast-config.js";
 import { refreshFromSheet, listLabel, listInfo } from "./config.js";
 import { initTelemetry, capture, captureError, setTelemetryEnabled, isTelemetryOn, telemetryForcedOff, onTelemetryChange } from "./telemetry.js";
 import { localTime, camLocalTime, awakeCams, placeLine, partOfDay, isSleeping, rotationPool, DEFAULT_TIME_RULES } from "./localtime.js";
+import { REGIONS, regionOf } from "./regions.js";
 
 /* ---------------------------------------------------------------- config */
 
@@ -121,7 +122,7 @@ const state = {
   // cams
   intervalSec: savedInterval === 30 ? 30 : 60,
   enabledOverrides: loadOverrides(), // which cams are checked, relative to the sheet's in_rotation set (localStorage)
-  // Time of day (Cams sheet): session-only, never stored, so every page load starts with Skip on and Only daytime off.
+  // Time of day (Rotation settings): session-only, never stored, so every page load starts on Skip night.
   skipSleeping: DEFAULT_TIME_RULES.skipSleeping,
   onlyDaytime: DEFAULT_TIME_RULES.onlyDaytime,
   failed: new Set(),
@@ -251,7 +252,9 @@ function tvRotationCams(now = new Date()) {
   let chosen = CAMS.filter((c) => ids.has(c.id) && castable(c));
   if (!chosen.length) chosen = CAMS.filter((c) => c.default && castable(c));
   if (!chosen.length) chosen = CAMS.filter(castable);
-  return rotationPool(chosen, timeRules(), now);
+  // The TV leaves out the cams that failed there, as its pool() does.
+  const failed = isCasting() ? failedIds() : new Set();
+  return rotationPool(chosen.filter((c) => !failed.has(c.id)), timeRules(), now);
 }
 
 function formatLength(minutes) {
@@ -808,36 +811,6 @@ function flushPoolTelemetry(beacon = false) {
   capture("cam_pool_changed", props, { beacon });
 }
 
-function toggleTimeRule(key) {
-  state[key] = !state[key];
-  poolChanged("time_rule");
-}
-
-/* Quick picks. "all" and "none", or "country:Japan" and "type:street". They change checks, never which rows show. */
-function groupCams(group) {
-  if (group === "all" || group === "none") return CAMS.slice();
-  const [kind, value] = String(group).split(/:(.*)/s);
-  if (kind === "country") return CAMS.filter((c) => c.country === value);
-  if (kind === "type") return CAMS.filter((c) => c.type === value);
-  return [];
-}
-
-/** A filled chip: every cam in the group is checked (None: no cam is checked). */
-function groupFilled(group) {
-  const cams = groupCams(group);
-  if (!cams.length) return false;
-  if (group === "none") return cams.every((c) => !isEnabled(c.id));
-  return cams.every((c) => isEnabled(c.id));
-}
-
-function pickGroup(group) {
-  const ids = groupCams(group).map((c) => c.id);
-  if (group === "all") return setManyEnabled(ids, true, "shortcut", group);
-  if (group === "none") return setManyEnabled(ids, false, "shortcut", group);
-  // A filled country or type chip unchecks its cams; otherwise it checks them all.
-  setManyEnabled(ids, !groupFilled(group), "shortcut", String(group).split(":")[0]);
-}
-
 function saveOverrides() {
   if (Object.keys(state.enabledOverrides).length) store.set("enabled", state.enabledOverrides);
   else store.remove("enabled");
@@ -1211,8 +1184,8 @@ const mmss = (ms) => {
 };
 
 /** "{city}, {country} · 9:51 AM", or without the time when the cam has no valid timezone. */
-function camMeta(cam) {
-  const time = camLocalTime(cam);
+function camMeta(cam, now = new Date()) {
+  const time = camLocalTime(cam, now);
   const place = placeLine(cam);
   return time ? `${place} · ${time}` : place;
 }
@@ -1318,89 +1291,29 @@ function showingCamId() {
   return isCasting() ? castDebugInfo().now.camId || null : state.currentCamId;
 }
 
-/* Cams sheet: count, time of day, quick picks, and the full list in list order. Local times move on, so the
-   rows are refreshed on every render and every 30 seconds while the sheet is open. */
-function renderCamsPanel(now = new Date()) {
-  // While casting the Cams sheet shows and changes the TV's rotation (Lite mode is this phone's own setting).
-  const casting = isCasting();
-  for (const b of $$('[data-action="interval"]')) b.disabled = state.lite && !casting;
-  setText($("#cams-interval"), `New cam every ${casting ? remoteState().interval : rotateSec()}s`);
-  const showing = showingCamId();
-  const checked = checkedCams();
-  // The real pool, including the fallback to the checked cams when every one of them is asleep.
-  // While casting, the count and the in-pool marks follow the TV's own pool (web-only cams never rotate there).
-  const pool = new Set((casting ? tvRotationCams(now) : rotationCams(now)).map((c) => c.id));
-  const inRotation = pool.size;
-  const sleeping = checked.filter((c) => isSleeping(c, now)).length;
-  let count;
-  if (!checked.length) count = "No cams checked. Rotation uses every cam.";
-  else {
-    count = `${inRotation} in rotation now`;
-    // A sentence break only when a second sentence follows; the standalone line has no trailing period.
-    if (sleeping) count += sleeping === 1 ? ". 1 checked cam is sleeping." : `. ${sleeping} checked cams are sleeping.`;
-  }
-  setText($("#cams-count"), count);
-  $("#cams-skip-sleeping").setAttribute("aria-pressed", String(state.skipSleeping));
-  $("#cams-only-daytime").setAttribute("aria-pressed", String(state.onlyDaytime));
-  for (const c of $$('[data-action="pick-group"]', $("#cams-quick"))) c.setAttribute("aria-pressed", String(groupFilled(c.dataset.group)));
+/* Cams sheet (Rams v1, docs/design.md "Cam picker"): the header count, Now playing with jump-to, filter chips, one flat
+   list under four region headings, the unavailable cams hidden behind one row, a bottom dock with search and Settings,
+   and the Rotation settings sheet. Local times move on, so rows refresh on every render and every 30 seconds while the
+   sheet is open. setEnabled and setManyEnabled stay the only way to change checks. */
 
-  const q = camsUI.query;
-  for (const row of $$(".cam-row", el.camsList)) {
-    const id = row.dataset.id;
-    const cam = camById(id);
-    const on = isEnabled(id);
-    row.hidden = !!q && !camMatches(cam, q);
-    const failed = state.failed.has(id);
-    const current = id === showing;
-    const asleep = isSleeping(cam, now);
-    row.classList.toggle("is-current", current);
-    row.classList.toggle("is-failed", failed);
-    row.classList.toggle("is-sleeping", asleep);
-    row.classList.toggle("is-off", !on);
-    row.dataset.inPool = String(pool.has(id));
-    // Web-only cams while casting: dimmed, "Phone only", and the play circle does not send them to the TV.
-    const phoneOnly = casting && !!cam && cam.castable === false;
-    row.classList.toggle("is-phone-only", phoneOnly);
-    $(".phone-mark", row).hidden = !phoneOnly;
-    const play = $('[data-action="watch"]', row);
-    if (phoneOnly) play.setAttribute("aria-disabled", "true");
-    else play.removeAttribute("aria-disabled");
-    play.setAttribute("aria-label", phoneOnly ? `${cam.title} plays on the phone only` : `Play ${cam ? cam.title : id} now`);
-    $('[data-action="toggle-cam"]', row).setAttribute("aria-checked", String(on));
-    setText($(".cam-clock", row), camLocalTime(cam, now));
-    $(".sleep-mark", row).hidden = !asleep;
-    const badge = $(".badge", row);
-    badge.hidden = !(current || failed);
-    badge.className = "badge " + (failed ? "badge-failed" : "badge-now");
-    badge.textContent = failed ? "Unavailable right now" : "Now showing";
-  }
-  renderCountrySections(showing, q);
+// Session-only view state (reset each time the sheet opens). inRotation is a snapshot of the checked ids taken when the
+// In rotation filter is turned on, so unchecking a row does not make it vanish under the finger.
+const camsUI = { query: "", region: "", type: "", inRotation: null, showUnavail: false, settingsOpen: false, settingsFrom: null, menu: null, rows: new Map(), groups: [], undo: null, undoTimer: 0, undoFrom: null };
+
+/** Cams that cannot play right now: the TV's failed cams while casting, else this phone's. */
+function failedIds() {
+  if (!isCasting()) return state.failed;
+  const r = remoteState();
+  return new Set(Array.isArray(r.failedCams) ? r.failedCams : []);
 }
 
-/* ---- Cams sheet: collapsible country sections, search, bulk add or remove with Undo ---- */
-
-// Open or closed per country is saved (windowSeat.camsOpen). `session` holds the open-menu override (the Playing
-// cam's section opens each time the sheet does) without saving it. `temp` is a header tap made while searching.
-const camsUI = { saved: {}, session: {}, temp: {}, query: "", groups: [], undo: null };
-{
-  const raw = store.get("camsOpen", {});
-  if (raw && typeof raw === "object" && !Array.isArray(raw)) for (const k of Object.keys(raw)) if (typeof raw[k] === "boolean") camsUI.saved[k] = raw[k];
-}
-
-const countryOf = (cam) => (cam && cam.country) || "Other";
-
-/** Cams grouped by country in list order (first seen), with an Other section last for a blank country. */
-function groupByCountry() {
-  const map = new Map();
-  for (const cam of CAMS) {
-    const name = countryOf(cam);
-    if (!map.has(name)) map.set(name, []);
-    map.get(name).push(cam);
-  }
-  const out = Array.from(map, ([name, cams]) => ({ name, cams }));
-  const other = out.findIndex((g) => g.name === "Other");
-  if (other > -1 && other < out.length - 1) out.push(out.splice(other, 1)[0]);
-  return out;
+/** Why a cam sits in the hidden Unavailable section, or "" when it belongs in the main list. Web-only cams are only
+ *  "Phone only" while casting: on the phone's own player they look and play like any other cam. */
+function unavailableReason(cam, casting, failed) {
+  if (!cam) return "";
+  if (casting && cam.castable === false) return "Phone only";
+  if (failed.has(cam.id)) return "Unavailable right now";
+  return "";
 }
 
 function camMatches(cam, q) {
@@ -1409,76 +1322,354 @@ function camMatches(cam, q) {
   return q.split(/\s+/).every((word) => hay.includes(word));
 }
 
-/** Search wins over the saved state: sections with matches are open, the others are hidden. */
-function countryOpen(name, matches) {
-  if (camsUI.query) return matches > 0 && camsUI.temp[name] !== false;
-  if (name in camsUI.session) return camsUI.session[name];
-  if (name in camsUI.saved) return camsUI.saved[name];
-  return name === "Japan";
+/** Search, Region and Type (not In rotation, which only narrows the main list). */
+function camPassesFilters(cam) {
+  if (camsUI.query && !camMatches(cam, camsUI.query)) return false;
+  if (camsUI.region && regionOf(cam) !== camsUI.region) return false;
+  if (camsUI.type && cam.type !== camsUI.type) return false;
+  return true;
 }
 
-function renderCountrySections(showing, q) {
+const filtersActive = () => !!(camsUI.query || camsUI.region || camsUI.type || camsUI.inRotation);
+const plural = (n, one, many) => `${n} ${n === 1 ? one : many}`;
+
+/** Move a row into `list` at its list-order position, only when it is not already there (moving blurs focus). */
+function placeRow(row, list) {
+  if (row.parentNode === list) return;
+  const i = Number(row.dataset.index);
+  const next = [...list.children].find((r) => Number(r.dataset.index) > i) || null;
+  list.insertBefore(row, next);
+}
+
+function renderCamsPanel(now = new Date()) {
+  const casting = isCasting();
+  const failed = failedIds();
+  const showing = showingCamId();
+  // The real pool, including the fallback to the checked cams when every one of them is asleep. While casting the
+  // count follows the TV's own pool: web-only and failed cams never rotate there.
+  const pool = new Set((casting ? tvRotationCams(now) : rotationCams(now)).map((c) => c.id));
+  const checked = checkedCams();
+  const awakeChecked = checked.filter((c) => !unavailableReason(c, casting, failed));
+  const asleep = awakeChecked.filter((c) => isSleeping(c, now)).length;
+  let count;
+  if (!checked.length) count = "No cams checked. Rotation uses every cam.";
+  else count = `${pool.size} in rotation${asleep ? `. ${asleep} asleep.` : ""}`;
+  setText($("#cams-count"), count);
+  // The remote's Cams button says the same number.
+  const remoteCount = $("#remote-cams-count");
+  if (remoteCount) setText(remoteCount, checked.length ? `${pool.size} in rotation` : "Every cam");
+
+  renderNowPlaying(showing, now);
+
   let shown = 0;
-  for (const g of camsUI.groups) {
-    const cams = g.cams;
-    const on = cams.filter((c) => isEnabled(c.id)).length;
-    const matches = q ? cams.filter((c) => camMatches(c, q)).length : cams.length;
-    const open = countryOpen(g.name, matches);
-    const sec = g.section;
-    sec.hidden = !!q && !matches;
-    if (!sec.hidden) shown += matches;
-    sec.dataset.open = String(open);
-    g.region.inert = !open; // a collapsed section's rows leave the tab order at once (CSS hides them after the animation)
-    g.head.setAttribute("aria-expanded", String(open));
-    const playing = !!showing && cams.some((c) => c.id === showing);
-    g.dot.hidden = !(playing && !open && !q);
-    g.count.textContent = q ? (matches === 1 ? "1 match" : `${matches} matches`) : `${on} of ${cams.length} in rotation`;
-    g.count.classList.toggle("is-zero", !q && on === 0);
-    g.bulk.hidden = !!q;
-    const all = on === cams.length;
-    g.bulk.textContent = all ? "Remove all" : "Add all to rotation";
-    g.bulk.setAttribute("aria-label", all ? `Remove all ${g.name} cams from rotation` : `Add all ${g.name} cams to rotation`);
+  let available = 0;
+  let unavailMatches = 0;
+  let unavailAll = 0;
+  const showType = !!(camsUI.query || camsUI.type);
+  const unavailList = $("#cams-unavail-list");
+  for (const g of camsUI.groups) g.visible = 0;
+  for (const [id, row] of camsUI.rows) {
+    const cam = camById(id);
+    if (!cam) continue;
+    const on = isEnabled(id);
+    const reason = unavailableReason(cam, casting, failed);
+    const passes = camPassesFilters(cam);
+    const g = camsUI.groups.find((x) => x.name === regionOf(cam));
+    if (reason) {
+      unavailAll++;
+      if (passes) unavailMatches++;
+      placeRow(row, unavailList);
+      row.hidden = !passes;
+    } else {
+      available++;
+      placeRow(row, g.list);
+      row.hidden = !passes || (!!camsUI.inRotation && !camsUI.inRotation.has(id));
+      if (!row.hidden) {
+        shown++;
+        g.visible++;
+      }
+    }
+    const current = id === showing;
+    const asleepNow = isSleeping(cam, now);
+    row.classList.toggle("is-current", current);
+    row.classList.toggle("is-unavailable", !!reason);
+    row.classList.toggle("is-sleeping", asleepNow);
+    row.classList.toggle("is-off", !on);
+    row.dataset.inPool = String(pool.has(id));
+    const check = $('[data-action="toggle-cam"]', row);
+    check.setAttribute("aria-checked", String(on));
+    if (reason) check.setAttribute("aria-disabled", "true");
+    else check.removeAttribute("aria-disabled");
+    const watch = $('[data-action="watch"]', row);
+    const phoneOnly = reason === "Phone only";
+    if (phoneOnly) watch.setAttribute("aria-disabled", "true");
+    else watch.removeAttribute("aria-disabled");
+    watch.setAttribute("aria-label", phoneOnly ? `${cam.title} plays on the phone only` : reason ? `Try ${cam.title} now` : `Play ${cam.title} now`);
+    // Rows say little: the city, the type only while searching or filtering by type, and the reason when unavailable.
+    setText($(".cam-where", row), reason ? placeLine(cam) : cam.city || cam.country || "");
+    const type = $(".cam-type", row);
+    setText(type, capital(cam.type));
+    type.hidden = !!reason || !showType || !cam.type;
+    $(".phone-mark", row).hidden = !phoneOnly;
+    const badge = $(".badge", row);
+    const failedNow = reason === "Unavailable right now";
+    badge.hidden = !(current || failedNow);
+    badge.className = "badge " + (failedNow ? "badge-failed" : "badge-now");
+    badge.textContent = failedNow ? "Unavailable right now" : "Playing";
+    setText($(".cam-clock", row), camLocalTime(cam, now));
+    $(".sleep-mark", row).hidden = !asleepNow || !!reason;
   }
-  el.camsEmpty.hidden = !(q && !shown);
-  el.camsEmpty.textContent = q && !shown ? `No cams match "${el.camsSearch.value.trim()}"` : "";
+  // Region headings: only regions with rows to show; with a Region filter the chip already says which.
+  for (const g of camsUI.groups) {
+    g.section.hidden = !g.visible;
+    g.title.hidden = !!camsUI.region;
+  }
+  const matching = filtersActive();
+  setText($("#cams-shown"), matching ? plural(shown, "cam matches", "cams match") : plural(shown, "cam", "cams"));
+  // No empty line while the Unavailable section is open with matching rows: something is shown.
+  el.camsEmpty.hidden = shown > 0 || !matching || (camsUI.showUnavail && unavailMatches > 0);
+  el.camsEmpty.textContent = shown || !matching ? "" : camsUI.query ? `No cams match "${el.camsSearch.value.trim()}"` : "No cams match these filters.";
+  el.camsSearch.placeholder = `Search ${plural(available, "cam", "cams")}`;
+  $('#panel-cams [data-action="clear-search"]').hidden = !el.camsSearch.value;
+  $("#cams-all").disabled = $("#cams-none").disabled = shown === 0;
+
+  // One quiet row above the dock: how many unavailable cams are hidden, with Show (or Hide once shown).
+  // With a search, Region or Type, the summary counts only the unavailable cams that match (the ones Show reveals).
+  const narrowed = !!(camsUI.query || camsUI.region || camsUI.type);
+  const n = narrowed ? unavailMatches : unavailAll;
+  const hiddenRow = $("#cams-hidden-row");
+  hiddenRow.hidden = n === 0;
+  const open = camsUI.showUnavail && n > 0;
+  $("#cams-unavail").hidden = !open;
+  setText(
+    $("#cams-hidden-text"),
+    open ? `Showing ${n} unavailable` : narrowed ? `${plural(n, "unavailable match", "unavailable matches")}, hidden` : `${n} unavailable, hidden`,
+  );
+  const hb = $("#cams-hidden-btn");
+  setText(hb, open ? "Hide" : "Show");
+  hb.setAttribute("aria-expanded", String(open));
+
+  renderFilterChips();
+  renderSettings(casting);
 }
 
-function toggleCountry(name) {
-  const g = camsUI.groups.find((x) => x.name === name);
-  if (!g) return;
-  const q = camsUI.query;
-  const open = countryOpen(name, q ? g.cams.filter((c) => camMatches(c, q)).length : g.cams.length);
-  if (q) camsUI.temp[name] = !open;
-  else {
-    camsUI.saved[name] = !open;
-    delete camsUI.session[name];
-    store.set("camsOpen", camsUI.saved);
+/* Now playing, pinned under the header: a still, the title, place and local time, and a jump-to control. */
+function renderNowPlaying(id, now) {
+  const cam = camById(id);
+  const card = $("#cams-now");
+  card.hidden = !cam;
+  if (!cam) return;
+  setText($("#cams-now-title"), cam.title);
+  setText($("#cams-now-meta"), camMeta(cam, now));
+  const img = $("#cams-now-still");
+  if (img.dataset.id !== cam.id) {
+    img.dataset.id = cam.id;
+    img.hidden = true;
+    img.src = `https://i.ytimg.com/vi/${encodeURIComponent(cam.id)}/mqdefault.jpg`;
   }
+  $("#cams-jump").setAttribute("aria-label", `Show ${cam.title} in the list`);
+}
+
+function renderFilterChips() {
+  const rot = $("#cams-f-rotation");
+  rot.setAttribute("aria-pressed", String(!!camsUI.inRotation));
+  for (const [kind, value, label] of [["region", camsUI.region, "Region"], ["type", camsUI.type, "Type"]]) {
+    const chipEl = $(`#cams-f-${kind}`);
+    chipEl.classList.toggle("is-active", !!value);
+    setText($(".chip-label", chipEl), value ? `${label}: ${kind === "type" ? capital(value) : value}` : label);
+    chipEl.setAttribute("aria-expanded", String(camsUI.menu === kind));
+  }
+}
+
+/* Rotation settings: Time of day (one control), Change cam every, and Lite mode for local play only. */
+const timeOfDay = () => (state.onlyDaytime ? "day" : state.skipSleeping ? "skip" : "all");
+const TIME_OF_DAY = { all: { skipSleeping: false, onlyDaytime: false }, skip: { skipSleeping: true, onlyDaytime: false }, day: { skipSleeping: true, onlyDaytime: true } };
+
+function renderSettings(casting = isCasting()) {
+  setText($("#settings-sub"), casting ? "Applies to the TV while casting." : "Applies to this phone.");
+  const tod = timeOfDay();
+  for (const b of $$('[data-action="time-of-day"]')) b.setAttribute("aria-checked", String(b.dataset.value === tod));
+  const lockedByLite = state.lite && !casting;
+  const sec = casting ? remoteState().interval : rotateSec();
+  for (const b of $$('[data-action="set-interval"]')) {
+    b.setAttribute("aria-checked", String(Number(b.dataset.value) === sec));
+    b.disabled = lockedByLite;
+  }
+  // Each radiogroup is one tab stop (the selected segment); arrow keys move and select within it (radioArrow).
+  for (const b of $$('#rotation-settings [role="radio"]')) b.tabIndex = b.getAttribute("aria-checked") === "true" ? 0 : -1;
+  setText($("#interval-caption"), lockedByLite ? "Lite mode changes cams every 60 s." : casting ? "How long each cam stays on the TV." : "How long each cam stays on screen.");
+  // Lite mode is this phone's own setting and does not change the TV, so it is hidden while casting.
+  $("#cams-lite-row").hidden = casting;
+  const tvBuild = casting ? castDebugInfo().tvBuild : "";
+  setText($("#settings-build"), casting ? (tvBuild && tvBuild !== "?" ? `. TV build ${tvBuild}.` : ".") : `. Build ${BUILD}.`);
+}
+
+/** The ARIA radio pattern for the settings segments: an arrow moves to the next enabled segment in the group, wrapping,
+ *  and selects it through the same click path as a tap. */
+function radioArrow(radio, dir) {
+  const group = radio.closest('[role="radiogroup"]');
+  const radios = $$('[role="radio"]', group).filter((b) => !b.disabled);
+  const i = radios.indexOf(radio);
+  if (i === -1 || radios.length < 2) return;
+  const next = radios[(i + dir + radios.length) % radios.length];
+  next.focus();
+  next.click();
+}
+
+function setTimeOfDay(value) {
+  const want = TIME_OF_DAY[value];
+  if (!want || timeOfDay() === value) return;
+  state.skipSleeping = want.skipSleeping;
+  state.onlyDaytime = want.onlyDaytime;
+  poolChanged("time_rule");
+}
+
+function setIntervalTo(sec) {
+  const current = isCasting() ? remoteState().interval : state.intervalSec;
+  if (Number(sec) !== current) toggleInterval();
+  else renderSettings();
+}
+
+function openSettings(opener) {
+  closeFilterMenu(false);
+  camsUI.settingsOpen = true;
+  camsUI.settingsFrom = opener || null;
+  $("#settings-scrim").hidden = false;
+  $("#rotation-settings").hidden = false;
+  $("#cams-main").inert = true; // the list behind the sheet cannot take focus
+  el.snack.hidden = true;
+  renderSettings();
+  const first = $('#rotation-settings [role="radio"][aria-checked="true"]') || $(FOCUSABLE, $("#rotation-settings"));
+  first?.focus();
+}
+
+function closeSettings(restoreFocus = true) {
+  if (!camsUI.settingsOpen) return;
+  camsUI.settingsOpen = false;
+  $("#settings-scrim").hidden = true;
+  $("#rotation-settings").hidden = true;
+  $("#cams-main").inert = false;
+  if (camsUI.undo) el.snack.hidden = false;
+  const back = camsUI.settingsFrom;
+  camsUI.settingsFrom = null;
+  if (restoreFocus) (back && back.isConnected ? back : $('#panel-cams [data-action="open-settings"]'))?.focus();
+}
+
+/* Region and Type menus: they hide or show rows, never change checks. */
+function filterOptions(kind) {
+  if (kind === "region") {
+    const have = new Set(CAMS.map(regionOf));
+    return [["", "All regions"], ...REGIONS.filter((r) => have.has(r)).map((r) => [r, r])];
+  }
+  const types = [...new Set(CAMS.map((c) => c.type).filter(Boolean))].sort();
+  return [["", "All types"], ...types.map((t) => [t, capital(t)])];
+}
+
+function openFilterMenu(kind, chipEl) {
+  if (camsUI.menu === kind) return closeFilterMenu(true);
+  const menu = $("#cams-filter-menu");
+  const current = kind === "region" ? camsUI.region : camsUI.type;
+  menu.textContent = "";
+  menu.setAttribute("aria-label", kind === "region" ? "Region" : "Type");
+  for (const [value, label] of filterOptions(kind)) {
+    const b = document.createElement("button");
+    b.type = "button";
+    b.className = "filter-item";
+    b.setAttribute("role", "menuitemradio");
+    b.setAttribute("aria-checked", String(value === current));
+    b.dataset.action = "filter-pick";
+    b.dataset.filter = kind;
+    b.dataset.value = value;
+    b.innerHTML = '<svg class="icon" aria-hidden="true"><use href="#i-check"></use></svg>';
+    b.append(label);
+    menu.append(b);
+  }
+  camsUI.menu = kind;
+  menu.style.left = `${chipEl.offsetLeft}px`;
+  menu.style.top = `${chipEl.offsetTop + chipEl.offsetHeight + 4}px`;
+  menu.hidden = false;
+  renderFilterChips();
+  ($('[aria-checked="true"]', menu) || menu.firstElementChild).focus();
+}
+
+function closeFilterMenu(restoreFocus = true) {
+  const kind = camsUI.menu;
+  if (!kind) return;
+  camsUI.menu = null;
+  $("#cams-filter-menu").hidden = true;
+  renderFilterChips();
+  if (restoreFocus) $(`#cams-f-${kind}`).focus();
+}
+
+function pickFilter(kind, value) {
+  if (kind === "region") camsUI.region = value;
+  else camsUI.type = value;
+  closeFilterMenu(true);
   renderCamsPanel();
+  $(".panel-body", el.panels.cams).scrollTop = 0;
+}
+
+function toggleInRotationFilter() {
+  camsUI.inRotation = camsUI.inRotation ? null : new Set(checkedCams().map((c) => c.id));
+  renderCamsPanel();
+  $(".panel-body", el.panels.cams).scrollTop = 0;
 }
 
 function setCamsQuery(text) {
   camsUI.query = String(text || "").trim().toLowerCase();
-  camsUI.temp = {};
   renderCamsPanel();
 }
 
-/** Check or uncheck every cam in one country through setManyEnabled; Undo restores exactly the cams that changed. */
-function bulkCountry(name) {
-  const g = camsUI.groups.find((x) => x.name === name);
-  if (!g) return;
-  const on = !g.cams.every((c) => isEnabled(c.id));
-  const ids = g.cams.filter((c) => isEnabled(c.id) !== on).map((c) => c.id);
-  if (!ids.length) return;
-  setManyEnabled(ids, on, "shortcut", "country");
-  const n = ids.length;
-  showSnack(`${n} ${name} ${n === 1 ? "cam" : "cams"} ${on ? "added" : "removed"}.`, () => setManyEnabled(ids, !on, "shortcut", "undo"));
+function clearSearch() {
+  el.camsSearch.value = "";
+  setCamsQuery("");
+  el.camsSearch.focus();
+}
+
+function resetCamsView() {
+  el.camsSearch.value = "";
+  Object.assign(camsUI, { query: "", region: "", type: "", inRotation: null, showUnavail: false });
+  closeFilterMenu(false);
+}
+
+/** The cams in the main list that are shown right now: what All and None act on. */
+function shownCamIds() {
+  return [...camsUI.rows.values()].filter((r) => !r.hidden && !r.classList.contains("is-unavailable")).map((r) => r.dataset.id);
+}
+
+/** All or None on the cams shown, through setManyEnabled; Undo restores exactly the cams that changed. */
+function bulkShown(on) {
+  const ids = shownCamIds().filter((id) => isEnabled(id) !== on);
+  if (!ids.length) return toast(on ? "Every cam shown is already in rotation." : "No cam shown is in rotation.");
+  setManyEnabled(ids, on, "shortcut", on ? "all" : "none");
+  showSnack(`${plural(ids.length, "cam", "cams")} ${on ? "added" : "removed"}.`, () => setManyEnabled(ids, !on, "shortcut", "undo"));
+}
+
+/* Jump-to: scroll the list to the cam that is playing (clearing filters that hide it) and focus its row. */
+function jumpToCurrent() {
+  const row = camsUI.rows.get(showingCamId());
+  if (!row) return;
+  if (row.hidden || (row.classList.contains("is-unavailable") && !camsUI.showUnavail)) {
+    resetCamsView();
+    camsUI.showUnavail = row.classList.contains("is-unavailable");
+    renderCamsPanel();
+  }
+  const behavior = reducedMotion.matches || state.lite ? "auto" : "smooth";
+  quietly(() => row.scrollIntoView({ block: "center", behavior }));
+  $('[data-action="watch"]', row).focus({ preventScroll: true });
+}
+
+function toggleUnavailable() {
+  camsUI.showUnavail = !camsUI.showUnavail;
+  renderCamsPanel();
+  if (camsUI.showUnavail) quietly(() => $("#cams-unavail").scrollIntoView({ block: "start" }));
 }
 
 function showSnack(text, undo) {
   clearTimeout(camsUI.undoTimer);
   camsUI.undo = undo;
-  camsUI.undoFrom = document.activeElement && document.activeElement.dataset.action === "bulk-country" ? document.activeElement : null;
+  const a = document.activeElement;
+  camsUI.undoFrom = a && (a.dataset.action === "cams-all" || a.dataset.action === "cams-none") ? a : null;
   el.snackText.textContent = text;
   el.snack.hidden = false;
   camsUI.undoTimer = setTimeout(hideSnack, 6000);
@@ -1504,121 +1695,55 @@ function undoBulk() {
 
 const capital = (t) => (t ? t[0].toUpperCase() + t.slice(1) : "");
 
-/** The most common values of a field (two or more cams), in list order on ties: the country and type shortcuts. */
-function topValues(field, max) {
-  const counts = new Map();
-  for (const cam of CAMS) if (cam[field]) counts.set(cam[field], (counts.get(cam[field]) || 0) + 1);
-  return Array.from(counts.entries())
-    .filter(([, n]) => n > 1)
-    .sort((a, b) => b[1] - a[1])
-    .slice(0, max)
-    .map(([v]) => v);
-}
-
-function chip(group, label) {
-  const b = document.createElement("button");
-  b.type = "button";
-  b.className = "chip";
-  b.dataset.action = "pick-group";
-  b.dataset.group = group;
-  b.setAttribute("aria-pressed", "false");
-  b.textContent = label;
-  return b;
-}
-
 function buildCamsPanel() {
-  const quick = $("#cams-quick");
-  quick.textContent = "";
-  quick.append(chip("all", "All"), chip("none", "None"));
-  for (const country of topValues("country", 4)) quick.append(chip(`country:${country}`, country));
-  for (const type of topValues("type", 3)) quick.append(chip(`type:${type}`, capital(type)));
-
-  camsUI.groups = groupByCountry();
-  const frag = document.createDocumentFragment();
-  camsUI.groups.forEach((g, gi) => {
-    const sec = document.createElement("section");
-    sec.className = "cam-country";
-    sec.dataset.country = g.name;
-    // 1px sentinel at the top of the section: when it scrolls under the pinned search, the header is stuck.
-    const sentinel = document.createElement("span");
-    sentinel.className = "cam-sentinel";
-    sentinel.setAttribute("aria-hidden", "true");
-    const h = document.createElement("h3");
-    h.className = "cam-country-title";
-    const head = document.createElement("button");
-    head.type = "button";
-    head.className = "cam-country-head";
-    head.id = `cc-head-${gi}`;
-    head.dataset.action = "toggle-country";
-    head.dataset.country = g.name;
-    head.setAttribute("aria-expanded", "false");
-    head.setAttribute("aria-controls", `cc-body-${gi}`);
-    const nm = document.createElement("span");
-    nm.className = "cc-name";
-    nm.textContent = g.name;
-    const meta = document.createElement("span");
-    meta.className = "cc-meta";
-    const dot = document.createElement("span");
-    dot.className = "cc-dot";
-    dot.hidden = true;
-    dot.setAttribute("role", "img");
-    dot.setAttribute("aria-label", "Playing now");
-    const count = document.createElement("span");
-    count.className = "cc-count";
-    meta.append(dot, count);
-    const chev = document.createElementNS("http://www.w3.org/2000/svg", "svg");
-    chev.setAttribute("class", "icon cc-chevron");
-    chev.setAttribute("aria-hidden", "true");
-    const use = document.createElementNS("http://www.w3.org/2000/svg", "use");
-    use.setAttribute("href", "#i-chevron-down");
-    chev.append(use);
-    head.append(nm, meta, chev);
-    h.append(head);
-    const region = document.createElement("div");
-    region.className = "cam-country-body";
-    region.id = `cc-body-${gi}`;
-    region.setAttribute("role", "region");
-    region.setAttribute("aria-labelledby", head.id);
-    const inner = document.createElement("div");
-    inner.className = "cam-country-inner";
-    const bulkRow = document.createElement("div");
-    bulkRow.className = "cc-bulk";
-    const bulk = document.createElement("button");
-    bulk.type = "button";
-    bulk.className = "cc-bulk-btn";
-    bulk.dataset.action = "bulk-country";
-    bulk.dataset.country = g.name;
-    bulkRow.append(bulk);
-    const ul = document.createElement("ul");
-    ul.className = "cam-rows";
-    inner.append(bulkRow, ul);
-    region.append(inner);
-    sec.append(sentinel, h, region);
-    g.sentinel = sentinel;
-    Object.assign(g, { section: sec, head, dot, count, bulk, region });
-    frag.append(sec);
-    for (const cam of g.cams) ul.append(buildCamRow(cam, true));
+  camsUI.rows = new Map();
+  camsUI.groups = REGIONS.map((name) => {
+    const section = document.createElement("section");
+    section.className = "cam-region";
+    section.dataset.region = name;
+    const title = document.createElement("h3");
+    title.className = "cam-region-title";
+    title.textContent = name;
+    const list = document.createElement("ul");
+    list.className = "cam-rows";
+    list.setAttribute("aria-label", name);
+    section.append(title, list);
+    return { name, section, title, list, visible: 0 };
   });
-  el.camsList.append(frag);
+  $("#cams-unavail-list").textContent = "";
+  CAMS.forEach((cam, i) => {
+    const row = buildCamRow(cam, i);
+    camsUI.rows.set(cam.id, row);
+    camsUI.groups.find((g) => g.name === regionOf(cam)).list.append(row);
+  });
+  el.camsList.append(...camsUI.groups.map((g) => g.section));
 }
 
-// inSection: the row sits under its country header, so its subtitle is the type only.
-function buildCamRow(cam, inSection = false) {
+/* One row: a 48dp checkbox (rotation only) and the rest of the row, which plays the cam now. No separate play button. */
+function buildCamRow(cam, index) {
   const li = document.createElement("li");
   li.className = "cam-row";
   li.dataset.id = cam.id;
+  li.dataset.index = String(index);
 
   const check = document.createElement("button");
   check.type = "button";
   check.className = "cam-check";
   check.setAttribute("role", "checkbox");
   check.setAttribute("aria-checked", "false");
+  check.setAttribute("aria-label", `${cam.title}, in rotation`);
   check.dataset.action = "toggle-cam";
   check.dataset.id = cam.id;
-  const box = document.createElement("span");
-  box.className = "check-box";
-  box.setAttribute("aria-hidden", "true");
+  check.innerHTML = '<span class="check-box" aria-hidden="true"></span>';
 
+  const watch = document.createElement("button");
+  watch.type = "button";
+  watch.className = "cam-watch";
+  watch.dataset.action = "watch";
+  watch.dataset.id = cam.id;
+  const subId = `cam-sub-${index}`;
+  const timeId = `cam-time-${index}`;
+  watch.setAttribute("aria-describedby", `${subId} ${timeId}`);
   const info = document.createElement("span");
   info.className = "cam-info";
   const title = document.createElement("span");
@@ -1626,42 +1751,36 @@ function buildCamRow(cam, inSection = false) {
   title.textContent = cam.title;
   const sub = document.createElement("span");
   sub.className = "cam-sub";
+  sub.id = subId;
   const where = document.createElement("span");
   where.className = "cam-where";
-  where.textContent = [inSection ? "" : cam.country, capital(cam.type)].filter(Boolean).join(" · ");
-  // Now showing is spoken only (the row's soft highlight shows it); Unavailable right now is a short line.
+  const type = document.createElement("span");
+  type.className = "cam-type";
+  type.hidden = true;
+  // Labels appear only as exceptions: Playing, Phone only (while casting) and Unavailable right now.
   const badge = document.createElement("span");
   badge.className = "badge";
   badge.hidden = true;
-  // Web-only cams while casting (set in renderCamsPanel): a calm label, the TV cannot play them.
   const phone = document.createElement("span");
   phone.className = "phone-mark";
   phone.textContent = "Phone only";
   phone.hidden = true;
-  sub.append(where, badge, phone);
+  sub.append(where, type, badge, phone);
   info.append(title, sub);
-  // Right-hand time stack: local time, with Sleeping under it.
   const time = document.createElement("span");
   time.className = "cam-time";
+  time.id = timeId;
   const clock = document.createElement("span");
   clock.className = "cam-clock";
   const sleep = document.createElement("span");
   sleep.className = "sleep-mark";
-  sleep.textContent = "Sleeping";
+  sleep.innerHTML = '<svg class="icon" aria-hidden="true"><use href="#i-moon"></use></svg>';
+  sleep.append("Asleep");
   sleep.hidden = true;
   time.append(clock, sleep);
-  check.append(box, info, time);
+  watch.append(info, time);
 
-  // A 32px play circle (icon only) inside a 48dp tap target. It plays the cam now and never changes the check.
-  const play = document.createElement("button");
-  play.type = "button";
-  play.className = "cam-play";
-  play.dataset.action = "watch";
-  play.dataset.id = cam.id;
-  play.setAttribute("aria-label", `Play ${cam.title} now`);
-  play.innerHTML = '<span class="cam-play-dot" aria-hidden="true"><svg class="icon"><use href="#i-play"></use></svg></span>';
-
-  li.append(check, play);
+  li.append(check, watch);
   return li;
 }
 
@@ -1887,44 +2006,6 @@ function setBackgroundInert(on) {
   [el.bar, el.top, el.chromeToggle, el.notice, el.tapMusic, el.start].forEach((n) => n && (n.inert = on));
 }
 
-// Sticky country headers: a section is "stuck" (is-stuck) only while its header is really pinned: the section top is
-// above the pin line (the bottom of the pinned search) and its bottom is still below it. At most one section is stuck.
-// CSS squares the corners, makes the header opaque and draws the hairline only then. Computed from the section's own
-// box on every scroll (plus an IntersectionObserver on the sentinels), so a programmatic scrollTop = 0 always clears it.
-let stuckIO = null;
-let stuckOff = null;
-function updateStuckHeaders() {
-  const search = el.camsSearch && el.camsSearch.closest(".cams-search");
-  const secs = [...el.camsList.querySelectorAll(".cam-country")];
-  if (!search || !secs.length) return;
-  const pin = search.getBoundingClientRect().bottom;
-  let stuck = null;
-  for (const s of secs) {
-    const r = s.getBoundingClientRect();
-    const t = s.querySelector(".cam-country-title");
-    // Pinned: the section top is above the pin line, the title sits on it (it slides up under the search once the
-    // section's end is closer than a title height, and then it is no longer stuck), and the section still reaches it.
-    if (r.top < pin - 0.5 && r.bottom > pin + 0.5 && t && Math.abs(t.getBoundingClientRect().top - pin) <= 1) stuck = s;
-  }
-  for (const s of secs) s.classList.toggle("is-stuck", s === stuck);
-}
-function watchStuckHeaders() {
-  if (stuckIO) stuckIO.disconnect();
-  if (stuckOff) stuckOff();
-  stuckIO = stuckOff = null;
-  const body = $(".panel-body", el.panels.cams);
-  const search = el.camsSearch.closest(".cams-search");
-  if (!body || !search) return;
-  body.addEventListener("scroll", updateStuckHeaders, { passive: true });
-  stuckOff = () => body.removeEventListener("scroll", updateStuckHeaders);
-  if (typeof IntersectionObserver === "function" && camsUI.groups) {
-    const pin = Math.round(search.getBoundingClientRect().height);
-    stuckIO = new IntersectionObserver(updateStuckHeaders, { root: body, rootMargin: `-${pin}px 0px 0px 0px`, threshold: 0 });
-    for (const g of camsUI.groups) stuckIO.observe(g.sentinel);
-  }
-  updateStuckHeaders();
-}
-
 function openPanel(name, opener) {
   if (state.openPanel === name) {
     closePanel();
@@ -1933,14 +2014,8 @@ function openPanel(name, opener) {
   if (state.openPanel) closePanel(false);
   const panel = el.panels[name];
   if (!panel) return;
-  if (name === "cams") {
-    // Each time the sheet opens: no search, and the Playing cam's section is open (not saved).
-    el.camsSearch.value = "";
-    camsUI.query = "";
-    camsUI.temp = {};
-    const playing = camById(showingCamId());
-    camsUI.session = playing ? { [countryOf(playing)]: true } : {};
-  }
+  // Each time the Cams sheet opens: no search, no filters, unavailable cams hidden. Now playing is pinned on top.
+  if (name === "cams") resetCamsView();
   panelOpener = opener || null;
   state.openPanel = name;
   panel.hidden = false;
@@ -1951,17 +2026,10 @@ function openPanel(name, opener) {
   render();
   if (name === "tv") renderTvQr();
   if (name === "phone") renderPhoneQr();
-  if (name === "cams") watchStuckHeaders();
   const target = $(FOCUSABLE, panel);
   if (name === "cams" || name === "music") {
-    // The Mix sheet opens at the top (focus Done, no scroll to the Playing mix). The Cams sheet scrolls the Playing
-    // cam's section into view instead; Time of day and Quick picks may scroll away.
+    // Both sheets open at the top with focus on Done. The Cams sheet pins Now playing, whose jump-to finds its row.
     $(".panel-body", panel).scrollTop = 0;
-    if (name === "cams") {
-      const cur = $(".cam-row.is-current", el.camsList);
-      if (cur) quietly(() => cur.scrollIntoView({ block: "center" }));
-      updateStuckHeaders();
-    }
     if (target) target.focus({ preventScroll: true });
   } else if (target) {
     target.focus();
@@ -2008,6 +2076,10 @@ function renderPhoneQr() {
 function closePanel(restoreFocus = true) {
   const name = state.openPanel;
   if (!name) return;
+  if (name === "cams") {
+    closeSettings(false);
+    closeFilterMenu(false);
+  }
   el.panels[name].hidden = true;
   if (name === "cams") hideSnack();
   state.openPanel = null;
@@ -2245,7 +2317,7 @@ function setupCast() {
     // Joined a TV another sender set up: the Cams sheet takes the TV's pool and rules, so one toggle sends only that change.
     onJoin: (tv) => adoptTvPool(tv),
     onRemoteChange: () => {
-      if (state.openPanel === "cams") renderCamsPanel();
+      renderCamsPanel(); // also the remote's "N in rotation" under Cams, which follows the TV's pool
       if (state.openPanel === "music") renderMusicPanel(); // the Playing row follows the TV
     },
     toast: (text) => toast(text, 6000),
@@ -2471,13 +2543,23 @@ const FOCUSABLE = 'button:not([disabled]), a[href], input:not([disabled]), [tabi
 
 function isVisible(node) {
   if (!node || node.closest("[hidden]")) return false;
-  if (getComputedStyle(node).visibility === "hidden") return false; // a collapsed country section
+  if (getComputedStyle(node).visibility === "hidden") return false;
   const r = node.getBoundingClientRect();
   return r.width > 0 && r.height > 0;
 }
 
+/** The open sheet, or the layer on top of it inside the Cams sheet (a filter menu or Rotation settings). */
+function panelScope() {
+  const panel = el.panels[state.openPanel];
+  if (state.openPanel === "cams") {
+    if (camsUI.menu) return $("#cams-filter-menu");
+    if (camsUI.settingsOpen) return $("#rotation-settings");
+  }
+  return panel;
+}
+
 function currentScope() {
-  if (state.openPanel) return [el.panels[state.openPanel]];
+  if (state.openPanel) return [panelScope()];
   if (!state.started) return [el.start];
   const scopes = [];
   if (!el.notice.hidden) scopes.push(el.notice);
@@ -2544,7 +2626,7 @@ function moveFocus(dir) {
     }
   }
   // In long panels (About), scroll the text first instead of jumping past it.
-  if ((dir === "up" || dir === "down") && state.openPanel) {
+  if ((dir === "up" || dir === "down") && state.openPanel && panelScope() === el.panels[state.openPanel]) {
     const pane = $(".panel-body", el.panels[state.openPanel]);
     const pr = pane.getBoundingClientRect();
     const step = pr.height * 0.45;
@@ -2603,7 +2685,13 @@ function onKeyDown(e) {
   }
 
   if (BACK_KEYS.has(key)) {
-    if (state.openPanel) {
+    if (state.openPanel === "cams" && camsUI.menu) {
+      e.preventDefault();
+      closeFilterMenu(true);
+    } else if (state.openPanel === "cams" && camsUI.settingsOpen) {
+      e.preventDefault();
+      closeSettings();
+    } else if (state.openPanel) {
       e.preventDefault();
       closePanel();
     } else if (local && !state.chromeHidden) {
@@ -2614,7 +2702,7 @@ function onKeyDown(e) {
   }
 
   if (key === "Tab" && state.openPanel) {
-    const items = focusablesIn([el.panels[state.openPanel]]);
+    const items = focusablesIn([panelScope()]).filter((n) => n.tabIndex >= 0);
     if (items.length) {
       const i = items.indexOf(document.activeElement);
       if (i === -1 || (e.shiftKey && i === 0) || (!e.shiftKey && i === items.length - 1)) {
@@ -2628,6 +2716,11 @@ function onKeyDown(e) {
   if (ARROWS[key]) {
     const t = e.target;
     if (t && t.type === "range" && (key === "ArrowLeft" || key === "ArrowRight")) return;
+    if (t && t.getAttribute && t.getAttribute("role") === "radio" && t.closest("#rotation-settings")) {
+      e.preventDefault();
+      radioArrow(t, key === "ArrowLeft" || key === "ArrowUp" ? -1 : 1);
+      return;
+    }
     e.preventDefault();
     moveFocus(ARROWS[key]);
     return;
@@ -2718,21 +2811,41 @@ function handleAction(action, btn) {
     case "shuffle":
       return toggleShuffle();
     case "toggle-cam":
+      // The checkbox only changes rotation. An unavailable cam's checkbox is disabled: say why instead.
+      if (btn.getAttribute("aria-disabled") === "true") {
+        const reason = unavailableReason(camById(id), isCasting(), failedIds());
+        return toast(reason === "Phone only" ? "Phone only. This cam does not play on the TV." : "Unavailable right now. It sits out until it works again.");
+      }
       return setEnabled(id, !isEnabled(id));
     case "watch":
+      // The rest of the row plays the cam now (on the TV while casting) and never changes the checkbox or pins.
       // A Phone only cam while casting keeps the sheet open: nothing changes on the TV.
       if (!(isCasting() && (camById(id) || {}).castable === false)) closePanel();
       return watchNow(id);
-    case "skip-sleeping":
-      return toggleTimeRule("skipSleeping");
-    case "only-daytime":
-      return toggleTimeRule("onlyDaytime");
-    case "pick-group":
-      return pickGroup(btn.dataset.group);
-    case "toggle-country":
-      return toggleCountry(btn.dataset.country);
-    case "bulk-country":
-      return bulkCountry(btn.dataset.country);
+    case "time-of-day":
+      return setTimeOfDay(btn.dataset.value);
+    case "set-interval":
+      return setIntervalTo(Number(btn.dataset.value));
+    case "open-settings":
+      return openSettings(btn);
+    case "close-settings":
+      return closeSettings();
+    case "filter-rotation":
+      return toggleInRotationFilter();
+    case "filter-menu":
+      return openFilterMenu(btn.dataset.filter, btn);
+    case "filter-pick":
+      return pickFilter(btn.dataset.filter, btn.dataset.value);
+    case "cams-all":
+      return bulkShown(true);
+    case "cams-none":
+      return bulkShown(false);
+    case "jump-current":
+      return jumpToCurrent();
+    case "toggle-unavailable":
+      return toggleUnavailable();
+    case "clear-search":
+      return clearSearch();
     case "undo-bulk":
       return undoBulk();
     case "play-mix":
@@ -2757,6 +2870,16 @@ function bindInput() {
   });
 
   el.camsSearch.addEventListener("input", () => setCamsQuery(el.camsSearch.value));
+  // A tap outside an open Region or Type menu closes it (the tap on its own chip toggles it instead).
+  document.addEventListener(
+    "pointerdown",
+    (e) => {
+      if (camsUI.menu && !e.target.closest("#cams-filter-menu, [data-action=filter-menu]")) closeFilterMenu(false);
+    },
+    true,
+  );
+  $("#cams-now-still").addEventListener("load", (e) => (e.target.hidden = false));
+  $("#cams-now-still").addEventListener("error", (e) => (e.target.hidden = true));
   el.startBtn.addEventListener("click", start);
   el.tapMusic.addEventListener("click", tapToPlay);
   el.noticeBtn.addEventListener("click", () => noticeAction && noticeAction());

@@ -18,8 +18,8 @@
   <!-- Web fonts (Fraunces, Plus Jakarta Sans, Noto Sans JP) are added by js/app.js after load, so a failed or slow
        font request never blocks the page. The CSS stacks fall back to Source Serif 4 and system-ui. Roboto Mono is
        requested only when Debug is turned on. -->
-  <link rel="stylesheet" href="css/style.css?v=2026-11-20.35">
-  <script type="module" src="js/app.js?v=2026-11-20.35"></script>
+  <link rel="stylesheet" href="css/style.css?v=2026-11-28.36">
+  <script type="module" src="js/app.js?v=2026-11-28.36"></script>
 </head>
 <body class="is-starting kbd">
   <!-- Icon sprite: 24px line icons, 2px stroke, round caps and joins. The Cast glyphs are the official Material
@@ -41,6 +41,13 @@
     <symbol id="i-tv" viewBox="0 0 24 24"><rect x="2.5" y="4.5" width="19" height="12.5" rx="2.5" fill="none" stroke="currentColor" stroke-width="2"/><path d="M8 20.5h8M12 17v3.5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></symbol>
     <symbol id="i-phone" viewBox="0 0 24 24"><rect x="6.5" y="2.5" width="11" height="19" rx="2.5" fill="none" stroke="currentColor" stroke-width="2"/><path d="M10.5 18h3" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></symbol>
     <symbol id="i-info" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9" fill="none" stroke="currentColor" stroke-width="2"/><path d="M12 11v6" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/><circle cx="12" cy="7.6" r="1.2" fill="currentColor"/></symbol>
+    <symbol id="i-search" viewBox="0 0 24 24"><circle cx="10.5" cy="10.5" r="6.5" fill="none" stroke="currentColor" stroke-width="2"/><path d="M15.5 15.5L20 20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></symbol>
+    <symbol id="i-close" viewBox="0 0 24 24"><path d="M6.5 6.5l11 11M17.5 6.5l-11 11" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></symbol>
+    <symbol id="i-check" viewBox="0 0 24 24"><path d="M5 12.5l4.5 4.5L19 7.5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+    <symbol id="i-tune" viewBox="0 0 24 24"><path d="M4 7h9M17 7h3M4 17h3M11 17h9" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/><circle cx="15" cy="7" r="2" fill="none" stroke="currentColor" stroke-width="2"/><circle cx="9" cy="17" r="2" fill="none" stroke="currentColor" stroke-width="2"/></symbol>
+    <symbol id="i-target" viewBox="0 0 24 24"><circle cx="12" cy="12" r="6" fill="none" stroke="currentColor" stroke-width="2"/><circle cx="12" cy="12" r="1.6" fill="currentColor"/><path d="M12 2.5v3.5M12 18v3.5M2.5 12H6M18 12h3.5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></symbol>
+    <symbol id="i-bars" viewBox="0 0 24 24"><path d="M6 20V12M12 20V5M18 20v-9" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round"/></symbol>
+    <symbol id="i-moon" viewBox="0 0 24 24"><path d="M19.5 14.5A8 8 0 0 1 9.5 4.5a8 8 0 1 0 10 10z" fill="currentColor"/></symbol>
     <symbol id="i-cast" viewBox="0 0 24 24"><path d="M21 3H3c-1.1 0-2 .9-2 2v3h2V5h18v14h-7v2h7c1.1 0 2-.9 2-2V5c0-1.1-.9-2-2-2zM1 18v3h3c0-1.66-1.34-3-3-3zm0-4v2c2.76 0 5 2.24 5 5h2c0-3.87-3.13-7-7-7zm0-4v2c4.97 0 9 4.03 9 9h2c0-6.08-4.93-11-11-11z" fill="currentColor"/></symbol>
     <symbol id="i-cast-connected" viewBox="0 0 24 24"><path d="M1 18v3h3c0-1.66-1.34-3-3-3zm0-4v2c2.76 0 5 2.24 5 5h2c0-3.87-3.13-7-7-7zm18-7H5v1.63c3.96 1.28 7.09 4.41 8.37 8.37H19V7zM1 10v2c4.97 0 9 4.03 9 9h2c0-6.08-4.93-11-11-11zm20-7H3c-1.1 0-2 .9-2 2v3h2V5h18v14h-7v2h7c1.1 0 2-.9 2-2V5c0-1.1-.9-2-2-2z" fill="currentColor"/></symbol>
   </svg>
@@ -110,41 +117,98 @@
   <!-- Collapse: 52px ringed chevron at the bottom right of the local player, also while the chrome is hidden. -->
   <button id="chrome-toggle" class="lp-fab" type="button" data-action="toggle-chrome" aria-controls="bar" aria-expanded="true" aria-label="Hide controls"><svg class="icon" aria-hidden="true"><use href="#i-chevron-down"></use></svg></button>
 
-  <!-- Cams panel -->
+  <!-- Cams sheet (Rams v1, docs/design.md "Cam picker"): header and count, Now playing pinned on top with jump-to,
+       filter chips, one flat list under four region headings, the unavailable cams hidden behind one row, and a bottom
+       dock with search and Settings. Settings opens the Rotation settings sheet over the list. -->
   <section id="panel-cams" class="panel panel-cams" role="dialog" aria-modal="true" aria-labelledby="cams-title" aria-describedby="cams-count" hidden>
-    <header class="panel-head">
-      <div>
-        <h2 id="cams-title">Cams</h2>
-        <p class="cams-count" id="cams-count" role="status"></p>
-      </div>
-      <button class="btn btn-ghost btn-done" type="button" data-action="close-panel">Done</button>
-    </header>
-    <div class="panel-body cams-body">
-      <section class="cams-section" aria-labelledby="cams-time-title">
-        <h3 class="cams-label" id="cams-time-title">Time of day</h3>
-        <button class="switch cam-switch" type="button" data-action="skip-sleeping" id="cams-skip-sleeping" aria-pressed="true" aria-labelledby="cams-skip-title" aria-describedby="cams-skip-caption"><span class="cam-switch-text"><span class="cam-switch-title" id="cams-skip-title">Skip sleeping cams</span><span class="cam-switch-caption" id="cams-skip-caption">Cams where it is midnight to 6 AM local time sit out until morning.</span></span><span class="switch-track"><span class="switch-thumb"></span></span></button>
-        <button class="switch cam-switch" type="button" data-action="only-daytime" id="cams-only-daytime" aria-pressed="false" aria-labelledby="cams-daytime-title" aria-describedby="cams-daytime-caption"><span class="cam-switch-text"><span class="cam-switch-title" id="cams-daytime-title">Only daytime</span><span class="cam-switch-caption" id="cams-daytime-caption">Rotate only cams where it is 7 AM to 7 PM local time.</span></span><span class="switch-track"><span class="switch-thumb"></span></span></button>
-      </section>
-      <section class="cams-section" aria-labelledby="cams-quick-title">
-        <h3 class="cams-label" id="cams-quick-title">Quick picks</h3>
-        <div class="cams-quick" id="cams-quick" role="group" aria-labelledby="cams-quick-title"></div>
-      </section>
-      <div class="cams-search" role="search">
-        <label class="visually-hidden" for="cams-search">Search cams</label>
-        <input class="cams-search-input" id="cams-search" type="search" placeholder="Search cams" autocomplete="off" autocapitalize="off" spellcheck="false" enterkeyhint="search">
-      </div>
-      <div class="cam-countries" id="cams-list" role="group" aria-label="All cams"></div>
-      <p class="cams-empty" id="cams-empty" role="status" hidden></p>
-      <section class="cams-section cams-secondary" aria-labelledby="cams-more-title">
-        <h3 class="cams-label" id="cams-more-title">Playback</h3>
-        <div class="cams-switches">
-          <button class="btn" type="button" data-action="interval" id="cams-interval">Every 60s</button>
-          <button class="switch" type="button" data-action="lite" id="cams-lite" aria-pressed="false"><span class="switch-track"><span class="switch-thumb"></span></span><span>Lite mode</span></button>
+    <div class="cams-main" id="cams-main">
+      <span class="sheet-handle cams-handle" aria-hidden="true"></span>
+      <header class="panel-head">
+        <div>
+          <h2 id="cams-title">Cams</h2>
+          <p class="cams-count" id="cams-count" role="status"></p>
         </div>
+        <button class="btn btn-ghost btn-done" type="button" data-action="close-panel">Done</button>
+      </header>
+      <section class="cams-now" id="cams-now" aria-labelledby="cams-now-label" hidden>
+        <span class="cams-now-still"><img id="cams-now-still" alt="" decoding="async" referrerpolicy="no-referrer" hidden></span>
+        <span class="cams-now-text">
+          <span class="cams-now-label" id="cams-now-label"><svg class="icon" aria-hidden="true"><use href="#i-bars"></use></svg>Now playing</span>
+          <span class="cams-now-title" id="cams-now-title"></span>
+          <span class="cams-now-meta" id="cams-now-meta"></span>
+        </span>
+        <button class="cams-now-jump" type="button" data-action="jump-current" id="cams-jump" aria-label="Show in the list"><svg class="icon" aria-hidden="true"><use href="#i-target"></use></svg></button>
       </section>
+      <div class="cams-filters" role="group" aria-label="Filters">
+        <button class="chip filter-chip" type="button" data-action="filter-rotation" id="cams-f-rotation" aria-pressed="false">In rotation</button>
+        <button class="chip filter-chip" type="button" data-action="filter-menu" data-filter="region" id="cams-f-region" aria-haspopup="menu" aria-expanded="false" aria-controls="cams-filter-menu"><svg class="icon chip-check" aria-hidden="true"><use href="#i-check"></use></svg><span class="chip-label">Region</span><svg class="icon chip-chev" aria-hidden="true"><use href="#i-chevron-down"></use></svg></button>
+        <button class="chip filter-chip" type="button" data-action="filter-menu" data-filter="type" id="cams-f-type" aria-haspopup="menu" aria-expanded="false" aria-controls="cams-filter-menu"><svg class="icon chip-check" aria-hidden="true"><use href="#i-check"></use></svg><span class="chip-label">Type</span><svg class="icon chip-chev" aria-hidden="true"><use href="#i-chevron-down"></use></svg></button>
+      </div>
+      <div class="filter-menu" id="cams-filter-menu" role="menu" hidden></div>
+      <div class="panel-body cams-body">
+        <div class="cams-listhead">
+          <p class="cams-shown" id="cams-shown"></p>
+          <button class="cams-bulk" type="button" data-action="cams-all" id="cams-all">All</button>
+          <button class="cams-bulk" type="button" data-action="cams-none" id="cams-none">None</button>
+        </div>
+        <div class="cam-regions" id="cams-list" role="group" aria-label="All cams"></div>
+        <p class="cams-empty" id="cams-empty" role="status" hidden></p>
+        <section class="cams-unavail" id="cams-unavail" aria-labelledby="cams-unavail-title" hidden>
+          <h3 class="cams-unavail-title" id="cams-unavail-title">Unavailable</h3>
+          <p class="cams-unavail-note">They stay out of rotation until they work again.</p>
+          <ul class="cam-rows" id="cams-unavail-list"></ul>
+        </section>
+      </div>
+      <div class="cams-hidden-row" id="cams-hidden-row" hidden>
+        <span class="cams-hidden-text" id="cams-hidden-text"></span>
+        <button class="cams-hidden-btn" type="button" data-action="toggle-unavailable" id="cams-hidden-btn" aria-controls="cams-unavail" aria-expanded="false">Show</button>
+      </div>
+      <div class="cams-dock">
+        <div class="cams-search" role="search">
+          <svg class="icon cams-search-icon" aria-hidden="true"><use href="#i-search"></use></svg>
+          <label class="visually-hidden" for="cams-search">Search cams</label>
+          <input class="cams-search-input" id="cams-search" type="search" placeholder="Search cams" autocomplete="off" autocapitalize="off" spellcheck="false" enterkeyhint="search">
+          <button class="cams-search-clear" type="button" data-action="clear-search" aria-label="Clear search" hidden><svg class="icon" aria-hidden="true"><use href="#i-close"></use></svg></button>
+        </div>
+        <button class="cams-settings-btn" type="button" data-action="open-settings" aria-haspopup="dialog" aria-controls="rotation-settings"><svg class="icon" aria-hidden="true"><use href="#i-tune"></use></svg><span>Settings</span></button>
+      </div>
     </div>
-    <p class="panel-foot"><span class="list-status" role="status"></span></p>
     <div class="snackbar" id="cams-snack" role="status" hidden><span class="snackbar-text" id="cams-snack-text"></span><button class="snackbar-undo" type="button" data-action="undo-bulk">Undo</button></div>
+    <!-- Rotation settings: a modal bottom sheet over the list. Time of day is one session-only control (All hours,
+         Skip night, Daytime) mapped to the existing skipSleeping and onlyDaytime flags. Lite mode is for local play only. -->
+    <div class="settings-scrim" id="settings-scrim" data-action="close-settings" hidden></div>
+    <section class="settings-sheet" id="rotation-settings" role="dialog" aria-modal="true" aria-labelledby="settings-title" aria-describedby="settings-sub" hidden>
+      <span class="sheet-handle" aria-hidden="true"></span>
+      <h2 class="settings-title" id="settings-title">Rotation settings</h2>
+      <p class="settings-sub" id="settings-sub"></p>
+      <h3 class="settings-label" id="tod-label">Time of day</h3>
+      <div class="segmented segmented-3" id="cams-time-of-day" role="radiogroup" aria-labelledby="tod-label" aria-describedby="tod-help">
+        <button class="seg" type="button" role="radio" aria-checked="false" data-action="time-of-day" data-value="all"><svg class="icon seg-check" aria-hidden="true"><use href="#i-check"></use></svg>All hours</button>
+        <button class="seg" type="button" role="radio" aria-checked="true" data-action="time-of-day" data-value="skip"><svg class="icon seg-check" aria-hidden="true"><use href="#i-check"></use></svg>Skip night</button>
+        <button class="seg" type="button" role="radio" aria-checked="false" data-action="time-of-day" data-value="day"><svg class="icon seg-check" aria-hidden="true"><use href="#i-check"></use></svg>Daytime</button>
+      </div>
+      <p class="settings-help" id="tod-help">Skip night: midnight to 6 AM local sits out. Daytime is 7 AM to 7 PM.</p>
+      <h3 class="settings-label" id="playback-label">Playback</h3>
+      <div class="settings-row">
+        <div class="settings-row-text">
+          <p class="settings-row-title" id="interval-title">Change cam every</p>
+          <p class="settings-row-caption" id="interval-caption"></p>
+        </div>
+        <div class="segmented segmented-2" id="cams-interval" role="radiogroup" aria-labelledby="interval-title" aria-describedby="interval-caption">
+          <button class="seg" type="button" role="radio" aria-checked="false" data-action="set-interval" data-value="30"><svg class="icon seg-check" aria-hidden="true"><use href="#i-check"></use></svg>30 s</button>
+          <button class="seg" type="button" role="radio" aria-checked="true" data-action="set-interval" data-value="60"><svg class="icon seg-check" aria-hidden="true"><use href="#i-check"></use></svg>60 s</button>
+        </div>
+      </div>
+      <div class="settings-row settings-lite" id="cams-lite-row">
+        <div class="settings-row-text">
+          <p class="settings-row-title" id="lite-title">Lite mode</p>
+          <p class="settings-row-caption" id="lite-caption">A smaller picture for slow connections on this phone.</p>
+        </div>
+        <button class="switch cam-switch" type="button" data-action="lite" id="cams-lite" aria-pressed="false" aria-labelledby="lite-title" aria-describedby="lite-caption"><span class="switch-track"><span class="switch-thumb"></span></span></button>
+      </div>
+      <button class="btn btn-primary settings-done" type="button" data-action="close-settings">Done</button>
+      <p class="settings-foot"><span class="list-status"></span><span id="settings-build"></span></p>
+    </section>
   </section>
 
   <!-- Mix sheet (v2 / Mix picker): header, Shuffle with its caption, the music volume, a quiet row with Mute, Pause

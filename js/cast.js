@@ -217,8 +217,9 @@ function runCmd(name) {
 
 const icon = (id) => `<svg class="icon" aria-hidden="true"><use href="#${id}"></use></svg>`;
 
-/* The v2 remote: what is on the TV at the top (still, title, place and time, pin), the controls at the bottom
-   (transport, music volume, Cams and Mix), then the footer. Status, debug and Stop casting sit under the footer. */
+/* The remote (Rams v1 - 5): what is on the TV at the top (still, title, place and time), the controls in the lower
+   half (Pin cam by the transport, music volume, Cams with its rotation count, and Mix), then a quiet footer:
+   connection status, the TV build, and Stop casting. */
 function buildRemote() {
   const root = document.createElement("section");
   root.id = "remote";
@@ -229,11 +230,13 @@ function buildRemote() {
       <div class="remote-still"><img id="remote-still" alt="" decoding="async" referrerpolicy="no-referrer" hidden></div>
       <p class="remote-cam" id="remote-cam">Tuning in...</p>
       <p class="remote-meta" id="remote-meta" hidden></p>
-      <button class="remote-pin" type="button" data-cmd="pin" id="remote-pin" aria-pressed="false">${icon("i-pin")}<span id="remote-pin-label">Pin cam</span></button>
-      <p class="remote-pinned-note" id="remote-pinned-note" hidden>Pinned. Rotation off.</p>
       <p class="visually-hidden">Music: <span id="remote-mix">...</span></p>
     </div>
     <div class="remote-bottom">
+      <div class="remote-pin-row">
+        <button class="remote-pin" type="button" data-cmd="pin" id="remote-pin" aria-pressed="false">${icon("i-pin")}<span id="remote-pin-label">Pin cam</span></button>
+        <p class="remote-pinned-note" id="remote-pinned-note" hidden>Pinned. Rotation off.</p>
+      </div>
       <p class="remote-hairline" id="remote-hairline" hidden>${PAUSE_HAIRLINE}</p>
       <div class="remote-pause-warn" id="remote-pause-warn" role="alert" hidden>
         <p id="remote-pause-warn-text">${PAUSE_WARNING}</p>
@@ -246,13 +249,15 @@ function buildRemote() {
       </div>
       <label class="remote-music">${icon("i-music")}<input id="remote-volume" type="range" min="0" max="100" step="5" value="60" aria-label="Music volume"><span aria-hidden="true">Music</span></label>
       <div class="remote-menus">
-        <button class="btn remote-menu" type="button" data-action="open-cams" aria-haspopup="dialog">Cams</button>
+        <button class="btn remote-menu remote-menu-cams" type="button" data-action="open-cams" aria-haspopup="dialog"><span class="remote-menu-title">Cams</span><span class="remote-menu-sub" id="remote-cams-count"></span></button>
         <button class="btn remote-menu" type="button" data-action="open-music" aria-haspopup="dialog">Mix</button>
       </div>
-      <p class="remote-foot">Phone is a remote. Video and music play on the TV.</p>
-      <p class="remote-status" id="remote-status" role="status">Waiting for the TV...</p>
-      <p class="remote-debug" id="remote-debug"></p>
-      <button class="btn btn-ghost remote-stop" type="button" data-cmd="stop">Stop casting</button>
+      <div class="remote-foot">
+        <p class="remote-status" id="remote-status" role="status">Waiting for the TV...</p>
+        <p class="remote-build" id="remote-build" hidden></p>
+        <p class="remote-debug" id="remote-debug"></p>
+        <button class="btn btn-ghost remote-stop" type="button" data-cmd="stop">Stop casting</button>
+      </div>
     </div>`;
   document.body.append(root);
   ui.root = root;
@@ -268,6 +273,7 @@ function buildRemote() {
   ui.volume = $("#remote-volume");
   ui.status = $("#remote-status");
   ui.debug = $("#remote-debug");
+  ui.build = $("#remote-build");
   ui.hairline = $("#remote-hairline");
   ui.pauseWarn = $("#remote-pause-warn");
   // The still shows once it loads; a failed still leaves the navy panel.
@@ -310,7 +316,7 @@ export function remoteVolume(v) {
 
 /** What the TV reports (or the phone just asked for): read only, for the Mix and Cams sheets while casting. */
 export function remoteState() {
-  return { mixId: remote.mixId, mixTitle: remote.mixTitle, volume: remote.volume, muted: !!remote.muted, paused: !!remote.paused, shuffle: remote.shuffle !== false, interval: remote.interval === 30 ? 30 : 60 };
+  return { mixId: remote.mixId, mixTitle: remote.mixTitle, volume: remote.volume, muted: !!remote.muted, paused: !!remote.paused, shuffle: remote.shuffle !== false, interval: remote.interval === 30 ? 30 : 60, failedCams: Array.isArray(remote.failedCams) ? remote.failedCams.slice() : [] };
 }
 
 /** Shuffle for this session: the TV picks the next mix itself when one ends, so it follows the phone's switch.
@@ -374,6 +380,11 @@ function renderCamMeta() {
 
 function renderRemote() {
   renderDebug();
+  // Footer: the TV build once the TV has said it.
+  if (ui.build) {
+    ui.build.textContent = dbg.tvBuild && dbg.tvBuild !== "?" ? `TV build ${dbg.tvBuild}` : "";
+    ui.build.hidden = !ui.build.textContent;
+  }
   ui.cam.textContent = remote.camTitle || "Tuning in...";
   renderCamMeta();
   ui.mix.textContent = remote.mixTitle || "...";
@@ -387,7 +398,7 @@ function renderRemote() {
   ui.volume.style.setProperty("--vol", `${ui.volume.value}%`);
   ui.hairline.hidden = !remote.paused;
   ui.pauseWarn.hidden = !(remote.paused && remote.pauseWarning);
-  // The phone's own views of the TV (the Cams sheet "Now showing") follow every confirmed or optimistic change.
+  // The phone's own views of the TV (the Cams sheet's Now playing and Playing mark) follow every confirmed or optimistic change.
   if (hooks && hooks.onRemoteChange) quietly(() => hooks.onRemoteChange());
 }
 
@@ -417,8 +428,8 @@ function onMessage(_ns, raw) {
   pauseEndAt = typeof msg.pauseEndsInMs === "number" && msg.paused !== false ? Date.now() + msg.pauseEndsInMs : 0;
   // Play or Keep paused reached the TV in its stop delay: the feed plays or the timer runs again, so no end is coming.
   if (pauseEnded && (msg.paused === false || typeof msg.pauseEndsInMs === "number")) clearPauseEnd("TV state");
-  const kept = session && session.__wsJoined && !session.__wsActed;
-  setRemoteStatus(`Connected. ${kept ? "The TV kept what it was playing." : "The TV confirms each tap."}${msg.build ? ` (TV build ${msg.build})` : ""}`);
+  // The footer is quiet: "Connected", with the TV build on its own line (renderRemote).
+  setRemoteStatus("Connected");
   renderRemote();
   if (probe) settleInit(probe, probe.__wsJoined);
 }
@@ -506,7 +517,7 @@ function leaveRemote() {
   pauseEndTimer = 0;
   stopRequested = false;
   pauseEndAt = 0;
-  remote = { ...remote, pauseWarning: false };
+  remote = { ...remote, pauseWarning: false, failedCams: [] };
   session = null;
   remoteOn = false;
   dbg.tvBuild = "?";
@@ -565,7 +576,7 @@ function watchNamespaces(s) {
     s.__wsNsNames = names;
     s.__wsNsOk = ok;
     renderDebug();
-    if (appeared) setRemoteStatus("Connected. The Window Seat channel is now open.");
+    if (appeared) setRemoteStatus("Connected");
     flushInit(s);
     if (appeared) sendDebugToTv(s);
     if (appeared) sendTelemetryToTv(s);
