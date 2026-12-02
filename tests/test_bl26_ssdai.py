@@ -50,7 +50,9 @@ PATCH = """
     setTimeout(() => {
       this.vid = id;
       this.time = 0;
-      if (st.final === "frozen") {
+      if (st.final === "silent") {
+        this.state = 1; // the id catches up while the player stays PLAYING: no further state callback
+      } else if (st.final === "frozen") {
         window.__ytMedia = Object.assign(window.__ytMedia || {}, { [id]: { loaded: 0 } });
         this._set(3);
       } else {
@@ -266,6 +268,29 @@ with sync_playwright() as p:
               bool(shown) and sp.get("ad_suspected") == 0 and sp.get("ignored_playing") == 0 and str(sp.get("states", "")).startswith("3@"))
         pg.close()
 
+    # PLAYING arrived before the id; the id then catches up with no new callback: the watchdog commits it, no skip.
+    pg, a, tgt = stale_run("blank", "silent")
+    ok = wait_until(pg, "(id)=>__receiver.state.camId===id", 9000, tgt)
+    check("(d) PLAYING before the id, then the id catches up silently: the cam commits (not failed after 12s)",
+          ok and pg.evaluate("()=>__telemetry.queue().filter(e=>e.name==='cam_failed').length") == 0)
+    pg.close()
+
+    # A late error with a blank id from the replaced cam, during the fade, does not fail the new cam.
+    pg = b.new_page(viewport={"width": 1280, "height": 720})
+    route(pg)
+    pg.add_init_script(init)
+    pg.goto(base + "/receiver.html?debug=1&telemetry=1")
+    wait_until(pg, "()=>window.__receiver && __receiver.state.camId && __yt.cam().state===1", 15000)
+    a = pg.evaluate("()=>__receiver.state.camId")
+    tgt = [i for i in WEB if i != a][0]
+    pg.evaluate("(id)=>{__receiver.send({type:'cam', id}); const c=__yt.cam(); c.vid=''; c.opts.events.onError({data:150, target:c}); c.opts.events.onError({data:5, target:c});}", tgt)
+    pg.wait_for_timeout(300)
+    check("(d) a blank-id error during the fade fails nothing and does not use the error 5 retry",
+          pg.evaluate("()=>__telemetry.queue().filter(e=>e.name==='cam_failed' || e.name==='player_error').length") == 0
+          and pg.evaluate("()=>__receiver.log.filter(e=>e.type==='err5Retry' || e.type==='camError').length") == 0)
+    check("(d) ... and the new cam loads and commits", wait_until(pg, "(id)=>__receiver.state.camId===id && __yt.cam().state===1", 8000, tgt))
+    pg.close()
+
     # A frozen new cam behind a stale id still fast-fails 8s after its own id appears (the stale loaded=1 is no evidence).
     pg, a, tgt = stale_run("old", "frozen")
     got = wait_until(pg, "(id)=>__telemetry.queue().some(e=>e.name==='cam_failed' && e.props.cam_id===id)", 20000, tgt)
@@ -273,6 +298,7 @@ with sync_playwright() as p:
     print("frozen cam_failed:", fail)
     f0 = fail[0] if fail else {}
     check(f"(d) stale id then frozen cam: no_media_fast_fail, not the 60s ceiling ({f0.get('why')})", got and f0.get("why") == "no_media_fast_fail")
+    check(f"(d) the 8s no-media clock starts when the cam's own id appears (load_ms {f0.get('load_ms')} >= 2500 + 8000)", (f0.get("load_ms") or 0) >= 10400)
     check("(d) the failure reports no playhead or loaded fraction of the previous video", f0.get("loaded_frac") in (0, None) and f0.get("cur_time") in (0, None))
     pg.close()
 

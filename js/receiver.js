@@ -457,6 +457,7 @@ let pausedRemaining = 0; // ms left on the rotation clock when the feed was paus
    names, integer state codes, short numeric error codes. No free text, no author or channel names
    (docs/telemetry.md, privacy rules). */
 let trace = null; // { at (null until loadVideoById), states: [], ignoredPlaying, otherVid, errors: [] }
+const LATE_ERROR_MS = 1500; // a blank-id error this soon after loadVideoById is the previous cam's
 const VID_RE = /^[A-Za-z0-9_-]{11}$/;
 const QUALITIES = new Set(["tiny", "small", "medium", "large", "hd720", "hd1080", "hd1440", "hd2160", "highres", "auto", "default", "unknown"]);
 const vidOr = (v) => (typeof v === "string" && VID_RE.test(v) ? v : undefined);
@@ -844,6 +845,12 @@ function onCamError(e) {
     if (pending && pending.loading && trace && trace.errors.length < 8) trace.errors.push(code);
     return;
   }
+  // A pending cam whose load has not been issued yet (the fade), or one issued under 1.5s ago while the player still
+  // reports no id, cannot own this error: it is the replaced cam's, arriving late. Never fails or retries the new cam.
+  if (pending && (!pending.loading || (!reported && trace && trace.at !== null && Date.now() - trace.at < LATE_ERROR_MS))) {
+    if (pending.loading && trace && trace.errors.length < 8) trace.errors.push(code);
+    return;
+  }
   if (camId) {
     try {
       capture("player_error", { player: "cam", cam_id: camId, code, mode: "cast" });
@@ -917,6 +924,11 @@ function sampleMedia(mine) {
     mine.noMedia = false;
     return;
   }
+  if (mine.idAt === undefined) {
+    // The player reports this cam's own id for the first time: its no-media clock starts now, not at loadVideoById.
+    mine.idAt = Date.now();
+    mine.mediaAt = mine.idAt;
+  }
   const loaded = fin(quietly(() => camPlayer.getVideoLoadedFraction()));
   const t = fin(quietly(() => camPlayer.getCurrentTime()));
   let timeFrozen = false;
@@ -935,6 +947,13 @@ function pendingTick(now) {
   const ad = pendingOtherVideo();
   if (ad) pending.adSeen = true;
   if (ad || pending.adSeen) pending.mediaSeen = true; // an ad is media: wait it out under the patient ceiling
+  // The player may have reported PLAYING before it reported the new id (that callback was ignored) and then stay
+  // PLAYING: commit from the watchdog once it shows the cam's own id playing. A same-id reload needs fresh evidence or
+  // 2s since the load, so the old playback's state cannot commit it.
+  if (quietly(() => camPlayer.getPlayerState()) === YS.PLAYING && reportedVid() === pending.camId && (pending.fresh || (trace && trace.at !== null && now - trace.at > 2000))) {
+    commitPending();
+    return;
+  }
   const stalled = !ad && pendingStalled();
   if (stalled) sampleMedia(pending);
   // A scheduled error 5 reload has priority over the state cutoff (it must get to run); the total cap still applies.
@@ -1283,7 +1302,7 @@ function handle(raw, senderId) {
       if (camById(cmd.id) && !castableById(cmd.id)) {
         // Web-only: the TV cannot play it (the phone shows it as Phone only and should not send it). Quietly ignored.
         note("castSkip", { camId: cmd.id, why: "web-only", reason: "phone" });
-        castEvent("cam web-only: ignored");
+        castEvent("cam cast-no: ignored");
         break;
       }
       if (camById(cmd.id)) {
