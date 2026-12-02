@@ -5,20 +5,33 @@
 //   - one YT.Player only (the cam), no music player; mix and rotation commands are ignored
 //   - player host https://www.youtube.com (production: youtube-nocookie), no `origin` in playerVars
 //   - explicit Referrer-Policy (meta tag here, header in vercel.json)
-//   - it auto-loads one known server-stitched ad (SSDAI) cam that production marks web-only (?vid= overrides)
+//   - by default it cycles a fixed, hardcoded list of 8 web-only cams (CAMS below), CYCLE_MS each (default 45s), then
+//     leaves a summary table up; ?vid= loads that one cam only (no cycle). Phone cam picks are ignored in the cycle.
 //   - a couch-readable debug strip beside the player (never over it) with the player state, loaded fraction, last
 //     error and a verdict (PLAYING versus STALL), and `ssdai_experiment` telemetry events
 //   - under CAF it refuses to run as any app other than CEB296EE (shows WRONG APP and stops)
 // Query: ?strip=1 (accepted, the strip is always on here), ?debug=1 (laptop: no CAF, window.__ssdai drives it),
-// ?vid=<11 char id>, ?stallMs=<ms> (default 8000), ?ytReadyMs=<ms> (default 15000),
+// ?vid=<11 char id> (single cam, no cycle), ?cycleMs=<ms> (per-cam hold, default 45000), ?stallMs=<ms> (default 8000), ?ytReadyMs=<ms> (default 15000),
 // ?pauseWarnMs= / ?pauseEndMs= (paused this long: the phone is warned, then the session ends).
 import { initTelemetry, capture, receiverTelemetryMessage, flushTelemetry, telemetryActive } from "./telemetry.js";
 
-export const BUILD = "2026-11-28.ssdai2"; // experiment build, shown on the TV
+export const BUILD = "2026-12-01.ssdai3"; // experiment build, shown on the TV
 export const EXPERIMENT = "ssdai_embed";
 export const TEST_APP_ID = "CEB296EE"; // the only Cast app this page may run as
 export const DEFAULT_VID = "uvNVpMKG8rw"; // New Chitose Airport Terminal: in_rotation TRUE, cast=web-only (Cams sheet, read 2026-11-28)
 const DEFAULT_TITLE = "New Chitose Airport Terminal";
+// The cycle list: in_rotation TRUE, cast=web-only, one per country, Cams tab of the sheet read 2026-12-01. Hardcoded on
+// purpose: the TV never fetches the sheet.
+export const CAMS = [
+  { id: "uvNVpMKG8rw", title: "New Chitose Airport Terminal", short: "New Chitose Airport", country: "Japan" },
+  { id: "5gVrWGRZo9s", title: "Han River", short: "Han River", country: "South Korea" },
+  { id: "ygC5wni2DMQ", title: "Hong Kong International Airport", short: "Hong Kong Airport", country: "Hong Kong" },
+  { id: "MW3fisTCXRQ", title: "House of Sanskara, Koh Phangan", short: "House of Sanskara", country: "Thailand" },
+  { id: "p6nAlz4_bdI", title: "Saint-Malo Harbour", short: "Saint-Malo Harbour", country: "France" },
+  { id: "zKGzYuT5tg0", title: "Grand Canal from Ca' Angeli", short: "Grand Canal", country: "Italy" },
+  { id: "zMCea32gpmg", title: "Abbey Road Crossing", short: "Abbey Road", country: "United Kingdom" },
+  { id: "KHy_n-EMWY8", title: "Times Square Crossroads", short: "Times Square", country: "United States" },
+];
 export const HOST = "https://www.youtube.com";
 const NAMESPACE = "urn:x-cast:com.windowseat";
 const CAF_URL = "https://www.gstatic.com/cast/sdk/libs/caf_receiver/v3/cast_receiver_framework.js";
@@ -46,7 +59,10 @@ const STALL_MS = msParam("stallMs", 8000);
 const YT_READY_MS = msParam("ytReadyMs", 15000);
 const PAUSE_WARN_MS = msParam("pauseWarnMs", 25 * 60 * 1000);
 const PAUSE_END_MS = msParam("pauseEndMs", 30 * 60 * 1000);
-const START_VID = VID_RE.test(PARAMS.get("vid") || "") ? PARAMS.get("vid") : DEFAULT_VID;
+const SINGLE = VID_RE.test(PARAMS.get("vid") || ""); // a valid ?vid= means one cam, no cycle
+const CYCLE = !SINGLE;
+const CYCLE_MS = msParam("cycleMs", 45000);
+const START_VID = SINGLE ? PARAMS.get("vid") : DEFAULT_VID;
 
 const $ = (id) => document.getElementById(id);
 const quietly = (fn) => {
@@ -96,6 +112,7 @@ const x = {
   wrongApp: "", // CAF says this page runs as another app
   playerReady: false, // the YouTube player fired onReady
 };
+const cy = { n: 0, results: [], done: false, started: false, endAt: 0 }; // cycle: n = 1-based cam number (0: none yet)
 const dbg = { caf: DEBUG ? "debug (off)" : "loading", appId: "?", keepalive: "-", yt: "loading", senders: 0, rx: 0, tx: 0, lastIn: "none", lastSendFail: "", lastLeft: "", error: "" };
 const events = [];
 function castEvent(text) {
@@ -114,7 +131,7 @@ initTelemetry({
   castSessionId: () => quietly(() => context.getApplicationData().sessionId),
 });
 
-const sentLog = []; // what this page asked telemetry to record (test hook, last 50)
+const sentLog = []; // what this page asked telemetry to record (test hook, last 300)
 function emit(phase, extra = {}) {
   const waiting = x.state === YS.BUFFERING || x.state === YS.UNSTARTED || x.state === null;
   const props = {
@@ -133,10 +150,11 @@ function emit(phase, extra = {}) {
     ms_since_load: x.loadAt ? Date.now() - x.loadAt : undefined,
     ever_playing: x.firstPlayingMs !== null,
     states: x.trace.slice(-24).join(","),
+    cycle_n: CYCLE && cy.n ? cy.n : undefined,
     ...extra,
   };
   sentLog.push(props);
-  if (sentLog.length > 50) sentLog.shift();
+  if (sentLog.length > 300) sentLog.shift();
   capture("ssdai_experiment", props);
 }
 
@@ -245,6 +263,11 @@ function render() {
   const v = $("ssdai-verdict");
   const el = $("ssdai-lines");
   if (!v || !el) return;
+  if (CYCLE && cy.done) {
+    v.hidden = true;
+    el.hidden = true;
+    return renderSummary();
+  }
   v.textContent = x.verdict;
   v.className = `v-${x.verdictKey}`;
   const lf = x.loaded === null ? "n/a" : x.loaded.toFixed(3);
@@ -253,6 +276,7 @@ function render() {
   const err = x.errorCode === null ? "none" : `${errorLabel(x.errorCode)} at ${Math.round((x.errorAt - x.loadAt) / 1000)}s`;
   const ev = events[events.length - 1];
   const lines = [
+    ...(CYCLE && cy.n ? [`cam ${cy.n} of ${CAMS.length} | ${CAMS[cy.n - 1].country} | slot ${Math.max(0, Math.round((cy.endAt - Date.now()) / 1000))}s left`] : []),
     `video ${x.vid}${x.title ? ` (${x.title})` : ""}`,
     `player reports ${x.reportedVid || "-"}${other ? " (OTHER)" : ""}`,
     `state ${stateName(x.state)} ${x.state === null ? "" : x.state}`.trim(),
@@ -279,7 +303,8 @@ function render() {
 function loadVid(vid, source) {
   x.vid = vid;
   x.source = source;
-  if (vid === DEFAULT_VID) x.title = DEFAULT_TITLE;
+  if (source === "cycle") x.title = CAMS.find((c) => c.id === vid)?.title || "";
+  else if (vid === DEFAULT_VID) x.title = DEFAULT_TITLE;
   else if (source !== "phone") x.title = "";
   Object.assign(x, { state: null, stateAt: 0, loaded: null, curTime: null, reportedVid: "", maxLoaded: 0, errorCode: null, errorAt: 0, otherError: null, firstPlayingMs: null, trace: [], autoplayBlocked: false, lastPlayAdvanceAt: 0 });
   x.loadAt = Date.now();
@@ -346,7 +371,8 @@ function createCamPlayer() {
         x.startupError = "";
         dbg.yt = "ready";
         quietly(() => camPlayer.mute());
-        loadVid(x.vid, x.source);
+        if (CYCLE) startCycle();
+        else loadVid(x.vid, x.source);
       },
       onStateChange: (e) => {
         if (!camReady) return;
@@ -377,6 +403,109 @@ function createCamPlayer() {
       },
     },
   });
+}
+
+/* ---------------------------------------------------------------- the 8-cam cycle */
+
+let cycleTimer = 0;
+const verdictLabel = (key) => (key === "playing" ? "PLAYING" : key === "stall" ? "STALL" : key === "error" ? "ERROR" : "OTHER");
+
+function startCycle() {
+  if (cy.started) return; // the player came up once; a repeat onReady must not restart the sequence
+  cy.started = true;
+  loadCycleCam(1);
+}
+
+function loadCycleCam(n) {
+  cy.n = n;
+  cy.endAt = Date.now() + CYCLE_MS;
+  const cam = CAMS[n - 1];
+  x.title = cam.title;
+  loadVid(cam.id, "cycle");
+  clearTimeout(cycleTimer);
+  cycleTimer = setTimeout(endCycleSlot, CYCLE_MS);
+}
+
+/* The slot is over: record the cam's final verdict (even after a stall or error: the full hold was kept so the strip
+   could be read), tell telemetry, then load the next cam or show the summary. */
+function endCycleSlot() {
+  update("slot_end");
+  const cam = CAMS[cy.n - 1];
+  const res = {
+    n: cy.n,
+    id: cam.id,
+    title: cam.title,
+    short: cam.short,
+    country: cam.country,
+    verdict: verdictLabel(x.verdictKey),
+    verdictText: x.verdict,
+    firstPlayingMs: x.firstPlayingMs,
+    loaded: x.loaded === null ? (x.maxLoaded || null) : x.loaded,
+    maxLoaded: x.maxLoaded,
+    error: x.errorCode,
+  };
+  cy.results.push(res);
+  emit("cycle_cam", { cycle_total: CAMS.length, cycle_verdict: res.verdict, first_playing_ms: res.firstPlayingMs === null ? undefined : res.firstPlayingMs, max_loaded: Math.round(res.maxLoaded * 1000) / 1000, cycle_ms: CYCLE_MS });
+  if (cy.n < CAMS.length) return loadCycleCam(cy.n + 1);
+  finishCycle();
+}
+
+export function tally(results) {
+  const t = { PLAYING: 0, STALL: 0, ERROR: 0, OTHER: 0 };
+  for (const r of results) t[r.verdict]++;
+  return t;
+}
+const tallyText = (t) => Object.entries(t).filter(([, v]) => v).map(([k, v]) => `${k} ${v}`).join(", ") || "none";
+const loadedText = (v) => (v === null || v === undefined ? "n/a" : v.toFixed(2));
+const firstText = (ms) => (ms === null || ms === undefined ? "never" : `${(ms / 1000).toFixed(1)}s`);
+
+function finishCycle() {
+  cy.done = true;
+  clearTimeout(cycleTimer);
+  const t = tally(cy.results);
+  emit("cycle_summary", {
+    cycle_total: CAMS.length,
+    cycle_ms: CYCLE_MS,
+    cycle_ids: cy.results.map((r) => r.id),
+    cycle_verdicts: cy.results.map((r) => r.verdict),
+    cycle_first_playing_ms: cy.results.map((r) => r.firstPlayingMs),
+    cycle_loaded: cy.results.map((r) => (r.loaded === null ? null : Math.round(r.loaded * 1000) / 1000)),
+    cycle_errors: cy.results.map((r) => r.error),
+    tally: tallyText(t),
+    tally_playing: t.PLAYING,
+    tally_stall: t.STALL,
+    tally_error: t.ERROR,
+    tally_other: t.OTHER,
+  });
+  castEvent(`cycle done: ${tallyText(t)}`);
+  broadcast();
+  render();
+}
+
+function renderSummary() {
+  const strip = $("ssdai-strip");
+  const box = $("ssdai-summary");
+  if (!strip || !box) return;
+  document.body.classList.add("summary");
+  strip.classList.add("summary");
+  const t = tally(cy.results);
+  box.hidden = false;
+  box.textContent = "";
+  const h = document.createElement("div");
+  h.id = "ssdai-sum-head";
+  h.textContent = `CYCLE DONE | ${tallyText(t)} | ${BUILD}`;
+  box.append(h);
+  const table = document.createElement("table");
+  const head = table.createTHead().insertRow();
+  for (const c of ["#", "id", "cam", "verdict", "1st PLAY", "loaded", "err"]) head.insertCell().textContent = c;
+  const body = table.createTBody();
+  for (const r of cy.results) {
+    const row = body.insertRow();
+    row.className = `v-${r.verdict.toLowerCase()}`;
+    const vals = [String(r.n), r.id, `${r.short}\n${r.country}`, r.verdict, firstText(r.firstPlayingMs), loadedText(r.loaded), r.error === null ? "-" : String(r.error)];
+    vals.forEach((v) => (row.insertCell().textContent = v));
+  }
+  box.append(table);
 }
 
 /* ---------------------------------------------------------------- pause (simplified production timer) */
@@ -455,9 +584,9 @@ function snapshot() {
     failedCams: [],
     pauseWarning: x.paused && pt.phase === "warning",
     pauseEndsInMs: x.paused && (pt.phase === "running" || pt.phase === "warning") ? Math.max(0, pt.endAt - Date.now()) : null,
-    list: { source: "experiment", cams: 1, mixes: 0 },
+    list: { source: "experiment", cams: CYCLE ? CAMS.length : 1, mixes: 0 },
     debug: { strip: true, pause: pauseLine() || "-", caf: dbg.caf, cafError: dbg.caf === "FAILED" ? dbg.error : "", readyNs: "?", rx: dbg.rx, tx: dbg.tx, appState: "-", senders: dbg.senders, error: dbg.error || dbg.lastSendFail },
-    ssdai: { experiment: EXPERIMENT, host: HOST, vid: x.vid, reportedVid: x.reportedVid, state: x.state, stateName: stateName(x.state), loaded: x.loaded, error: x.errorCode, verdict: x.verdict },
+    ssdai: { experiment: EXPERIMENT, host: HOST, vid: x.vid, reportedVid: x.reportedVid, state: x.state, stateName: stateName(x.state), loaded: x.loaded, error: x.errorCode, verdict: x.verdict, cycle: CYCLE ? { n: cy.n, total: CAMS.length, done: cy.done } : null },
   };
 }
 
@@ -509,7 +638,8 @@ function handle(raw, senderId) {
     case "cam":
       // An explicit pick from the phone overrides the test cam (and resumes a paused feed); the connect-time sync
       // (silent) never does, so the first paint stays on the SSDAI test cam.
-      if (!cmd.silent && VID_RE.test(String(cmd.id || ""))) {
+      if (CYCLE) castEvent(`ignored cam (cycle${cmd.silent ? ", silent" : ""})`); // the cycle owns the player
+      else if (!cmd.silent && VID_RE.test(String(cmd.id || ""))) {
         x.title = typeof cmd.title === "string" ? cmd.title.slice(0, 80) : "";
         if (x.paused) {
           x.paused = false;
@@ -727,6 +857,9 @@ Object.defineProperty(window, "__ssdaiDebug", {
     get verdict() { return x.verdict; },
     get verdictKey() { return x.verdictKey; },
     get pauseTimer() { return { phase: pt.phase, remainingMs: pt.endAt ? pt.endAt - Date.now() : null }; },
+    get cycle() { return { n: cy.n, done: cy.done, results: cy.results.map((r) => ({ ...r })), tally: tally(cy.results) }; },
+    cycleMs: CYCLE_MS,
+    cams: CAMS,
     dbg,
     events,
     telemetry: sentLog,

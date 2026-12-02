@@ -15,3 +15,16 @@ html, body { margin: 0; height: 100%; background: #000; overflow: hidden; color:
 #ssdai-verdict.v-playing { color: #7ee08a; }
 #ssdai-verdict.v-stall, #ssdai-verdict.v-error { color: #ff7a7a; }
 #ssdai-verdict.v-loading, #ssdai-verdict.v-starting, #ssdai-verdict.v-other { color: #ffd27a; }
+
+/* Cycle summary (after the last cam): the player column shrinks and the summary takes the rest; still no overlap. */
+body.summary #cam { width: 30vw; }
+#ssdai-strip.summary { left: 31vw; width: 68vw; padding: 2vh 0.8vw; white-space: normal; }
+#ssdai-summary { font-size: max(18px, 1.35vw); line-height: 1.25; }
+#ssdai-summary[hidden] { display: none; }
+#ssdai-sum-head { font-size: 1.15em; font-weight: 700; margin-bottom: 0.5em; color: #ffd27a; }
+#ssdai-summary table { border-collapse: collapse; width: 100%; }
+#ssdai-summary th { text-align: left; color: #8aa0b8; font-weight: 600; padding: 0.1em 0.5em 0.3em 0; }
+#ssdai-summary td { padding: 0.25em 0.5em 0.25em 0; border-top: 1px solid #1c2733; white-space: pre-line; vertical-align: top; font-weight: 600; }
+#ssdai-summary tr.v-playing td:nth-child(4) { color: #7ee08a; }
+#ssdai-summary tr.v-stall td:nth-child(4), #ssdai-summary tr.v-error td:nth-child(4) { color: #ff7a7a; }
+#ssdai-summary tr.v-other td:nth-child(4) { color: #ffd27a; }
