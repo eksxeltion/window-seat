@@ -126,7 +126,7 @@ with sync_playwright() as p:
     pg.context.close()
 
     # Saved sheet copy with timezones and a fixed clock: "It's 9:51 AM in Tokyo." shape, sleeping rule, awake count.
-    pg = phone(init=f"localStorage.setItem('windowSeat.sheetConfig', {json.dumps(json.dumps(SAVED))})", clock=MOCK_NOW)
+    pg = phone(init=f"localStorage.setItem('windowSeat.sheetConfig.v2', {json.dumps(json.dumps(SAVED))})", clock=MOCK_NOW)
     t, line, cam = pg.text_content("#hero-time"), pg.text_content("#hero-line"), pg.text_content("#hero-cam")
     print("hero (saved list):", t, "|", line, "|", cam)
     check(f"hero: 'It's 9:51 AM in Tokyo.' or 'It's 11:51 AM in Sydney.' ({t})", t in ("It's 9:51 AM in Tokyo.", "It's 11:51 AM in Sydney."))

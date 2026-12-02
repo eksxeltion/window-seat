@@ -3,7 +3,7 @@ cams used to be marked `web-only` and kept off the TV; the www.youtube.com embed
 the explicit value `no` means castable:false (the opt-out mechanism is kept). Parts (2) and (3) model a cast-no cam
 with castable:false in a saved list:
   (1) parsing: `cast` = NO / no means castable:false; blank, `yes`, `web-only` (any spelling), unknown and a sheet
-      without the column mean castable:true; sanitize (Cast channel and localStorage copies) keeps the flag;
+      without the column mean castable:true; sanitize prefers castNote; a bare stored false is treated as castable;
       the built-in list is all castable.
   (2) receiver: the start cam, in-order next/prev, the automatic rotation and the time-of-day pool never pick a cast-no
       cam; a phone request for one is ignored quietly (castSkip note, no load); a list where every cam is cast-no rests
@@ -28,7 +28,7 @@ if base.endswith(".html"):
     base = base.rsplit("/", 1)[0]
 FAKE_YT = open(os.path.join(HERE, "fake_youtube.js")).read()
 MOCK = open(os.path.join(HERE, "mock_cast_sender.js")).read()
-STORE = "windowSeat.sheetConfig"
+STORE = "windowSeat.sheetConfig.v2"
 fails, logs = [], []
 
 
@@ -61,6 +61,7 @@ def saved_config(pg_any, castable_ids):
     cams = pg_any.evaluate("async()=>(await import('./js/data.js')).CAMS.map(c=>({...c}))")
     for c in cams:
         c["castable"] = c["id"] in castable_ids
+        c["castNote"] = "" if c["id"] in castable_ids else "no"
     return {"at": 1, "cams": cams, "mixes": [{"id": "nCtOCLv6eFY", "title": "M1", "en": "Mix one", "minutes": 60}]}
 
 
@@ -80,24 +81,31 @@ with sync_playwright() as p:
       const old = c.buildConfig('youtube_id,name,in_rotation\n5B4LmH4JbnY,One,TRUE\nu7kCTaCX_J4,Two,TRUE\n', 'youtube_id,title\nnCtOCLv6eFY,M1\n');
       const short = c.buildConfig('youtube_id,name,in_rotation,cast\n5B4LmH4JbnY,One,TRUE\nu7kCTaCX_J4,Two,TRUE,web-only\n', 'youtube_id,title\nnCtOCLv6eFY,M1\n');
       const san = c.sanitize({cams:[{id:'5B4LmH4JbnY'},{id:'u7kCTaCX_J4',castable:false},{id:'VM18f-IIUTw',castable:true},{id:'hlbh4P0Mz8M',castable:'web-only'},{id:'6OgYfTMOmhY',castable:null}], mixes:[{id:'nCtOCLv6eFY'}]});
+      const legacy = c.sanitize({cams:[{id:'5B4LmH4JbnY',default:true,castable:false,castNote:'web-only'},{id:'u7kCTaCX_J4',default:true,castable:false},{id:'VM18f-IIUTw',default:true,castable:false,castNote:'no'},{id:'hlbh4P0Mz8M',default:true,castable:false,cast:'no'}], mixes:[{id:'nCtOCLv6eFY'}]});
       const biList = (await import('./js/data.js')).CAMS;
       const bi = biList.length > 0 && biList.every(x => x.castable === true); // before applyConfig below replaces it in place
-      // Cast channel copy: what the phone sends (currentConfig) and the TV applies (applyConfig) keeps the flag.
-      const applied = c.applyConfig({cams:[{id:'5B4LmH4JbnY',default:true,castable:false},{id:'u7kCTaCX_J4',default:true}], mixes:[{id:'nCtOCLv6eFY'}]}, 'phone');
-      const cur = c.currentConfig().cams.map(x => [x.id, x.castable]);
-      return { cast: cfg.cams.map(x => x.castable), old: old.cams.map(x => x.castable), short: short.cams.map(x => x.castable),
-               san: san.cams.map(x => x.castable), bi, applied, cur,
-               parse: ['web-only','Web-Only','web only','webonly','web_only','no','No',' no ','', 'yes','maybe','true',undefined,null,false,true].map(c.parseCastable) };
+      // Cast channel copy: a new phone sends castNote so a real "no" stays off; a bare false is the pre-fix flag.
+      const applied = c.applyConfig({cams:[{id:'5B4LmH4JbnY',default:true,castable:false,castNote:'no'},{id:'u7kCTaCX_J4',default:true}], mixes:[{id:'nCtOCLv6eFY'}]}, 'phone');
+      const cur = c.currentConfig().cams.map(x => [x.id, x.castable, x.castNote]);
+      const appliedLegacy = c.applyConfig({cams:[{id:'5B4LmH4JbnY',default:true,castable:false},{id:'u7kCTaCX_J4',default:true,castable:false}], mixes:[{id:'nCtOCLv6eFY'}]}, 'phone');
+      const curLegacy = c.currentConfig().cams.map(x => [x.id, x.castable]);
+      return { cast: cfg.cams.map(x => x.castable), notes: cfg.cams.map(x => x.castNote), old: old.cams.map(x => x.castable), short: short.cams.map(x => x.castable),
+               san: san.cams.map(x => x.castable), legacy: legacy.cams.map(x => x.castable), bi, applied, cur, appliedLegacy, curLegacy,
+               parse: ['web-only','Web-Only','web only','webonly','web_only','no','No',' no ','', 'yes','maybe','true',undefined,null,false,true].map(c.parseCastable),
+               parseNote: [c.parseCastable(false, 'web-only'), c.parseCastable(false, 'no'), c.parseCastable(false, ''), c.parseCastable(true, 'no')] };
     }''')
     print("parse:", u)
     check("(1) cast column: yes, every web-only spelling, blank and unknown castable; only NO is not",
           u["cast"] == [True, True, True, True, True, False, True, True, True])
     check("(1) a sheet without the cast column: every cam castable (backward compatible)", u["old"] == [True, True])
     check("(1) a row shorter than the header (cast cell missing): castable", u["short"] == [True, True])
-    check("(1) parseCastable: only no (any case or spacing) and false are false; web-only is castable", u["parse"] == [True, True, True, True, True, False, False, False, True, True, True, True, True, True, False, True])
-    check("(1) sanitize keeps castable (missing or null -> true, false -> false, 'web-only' -> true)", u["san"] == [True, False, True, True, True])
+    check("(1) parseCastable: only no (any case or spacing) is false; a bare boolean is castable", u["parse"] == [True, True, True, True, True, False, False, False, True, True, True, True, True, True, True, True])
+    check("(1) parseCastable note: web-only or a blank note on false is castable; note no is not", u["parseNote"] == [True, False, True, False])
+    check("(1) sanitize: missing, null, a bare false and a web-only string are castable", u["san"] == [True, True, True, True, True])
+    check("(1) sanitize legacy: false+web-only and a bare false are castable; false+no stays off", u["legacy"] == [True, True, False, False])
     check("(1) built-in list: every cam castable:true", u["bi"])
-    check("(1) Cast channel copy: applyConfig and currentConfig carry castable", u["applied"] and u["cur"] == [["5B4LmH4JbnY", False], ["u7kCTaCX_J4", True]])
+    check("(1) Cast channel copy: applyConfig keeps a no cam off and stores the note", u["applied"] and u["cur"] == [["5B4LmH4JbnY", False, "no"], ["u7kCTaCX_J4", True, ""]])
+    check("(1) Cast channel copy: a pre-fix phone list of bare false does not keep cams off", u["appliedLegacy"] and u["curLegacy"] == [["5B4LmH4JbnY", True], ["u7kCTaCX_J4", True]])
     pg.close()
 
     # ------------------------------------------------------------ (2) receiver
@@ -170,7 +178,7 @@ with sync_playwright() as p:
     rx.evaluate("(ids)=>__receiver.send({type:'cams', ids, skipSleeping:false, onlyDaytime:false})", ok_ids)
     rx.wait_for_timeout(300)
     a = rx.evaluate("()=>__receiver.state.camId")
-    flip = {"type": "config", "cams": [dict(c, castable=(c["id"] in ok_ids and c["id"] != a)) for c in cfg["cams"]], "mixes": cfg["mixes"]}
+    flip = {"type": "config", "cams": [dict(c, castable=(c["id"] in ok_ids and c["id"] != a), castNote=("" if (c["id"] in ok_ids and c["id"] != a) else "no")) for c in cfg["cams"]], "mixes": cfg["mixes"]}
     rx.evaluate("""(flip)=>new Promise(res=>{__receiver.expireRotation();
       const iv=setInterval(()=>{ if(document.querySelector('#blackout').classList.contains('on')){ clearInterval(iv);
         __receiver.send(flip); __receiver.send({type:'pin', value:true}); res(true);} },10);
@@ -184,7 +192,7 @@ with sync_playwright() as p:
     rx.evaluate("(c)=>__receiver.send(c)", {"type": "config", "cams": cfg["cams"], "mixes": cfg["mixes"]})
     rx.wait_for_timeout(800)
     # A list where every cam is web-only (sent by the phone over the Cast channel): rests, no tight loop.
-    all_web = {"type": "config", "cams": [dict(c, castable=False) for c in cfg["cams"]], "mixes": cfg["mixes"]}
+    all_web = {"type": "config", "cams": [dict(c, castable=False, castNote="no") for c in cfg["cams"]], "mixes": cfg["mixes"]}
     n0 = rx.evaluate("()=>__yt.cam().calls.length")
     rx.evaluate("(c)=>__receiver.send(c)", all_web)
     rx.wait_for_timeout(4000)

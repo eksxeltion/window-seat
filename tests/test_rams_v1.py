@@ -16,7 +16,7 @@ here = os.path.dirname(os.path.abspath(__file__))
 FAKE_YT = open(os.path.join(here, "fake_youtube.js")).read()
 MOCK = open(os.path.join(here, "mock_cast_sender.js")).read()
 SHOTS = os.environ.get("WS_SHOT_DIR", "")
-STORE = "windowSeat.sheetConfig"
+STORE = "windowSeat.sheetConfig.v2"
 # Monday 16 November 2026, 11:32 PM UTC: 8:32 AM in Tokyo, 12:32 AM in Paris (asleep), 3:32 PM in Los Angeles.
 CLOCK = "2026-11-16T23:32:00Z"
 TV_BUILD = "2026-12-02.37"

@@ -72,7 +72,7 @@ assert "window.__cafAppId || \"48BEB59E\"" in _caf and "(sysListeners.ready || [
 MOCK_CAF = _caf.replace("window.__cafAppId || \"48BEB59E\"", "(window.__cafAppId === undefined ? \"48BEB59E\" : window.__cafAppId)").replace(
     "(sysListeners.ready || []).forEach((f) => f({}));",
     "if (window.__cafReadyMs === undefined) (sysListeners.ready || []).forEach((f) => f({})); else if (window.__cafReadyMs >= 0) setTimeout(() => (sysListeners.ready || []).forEach((f) => f({})), window.__cafReadyMs);")
-STORE = "windowSeat.sheetConfig"
+STORE = "windowSeat.sheetConfig.v2"
 fails, logs = [], []
 
 
@@ -153,8 +153,29 @@ with sync_playwright() as p:
     check(f"(c) live sheet export: the old rule gave {old_rule} cams on the TV (93)", old_rule == 93)
     check(f"(c) live sheet export: TV rotation is now 149 of {n['rotation']} in rotation, none excluded ({n})", n["tv"] == 149 and n["rotation"] == 149 and n["no"] == 0)
     p_ = pg.evaluate("async()=>{const c=await import('./js/config.js');return ['web-only','Web Only','no','NO','yes','',undefined,null,false,true].map(c.parseCastable)}")
-    check("(c) parseCastable: web-only castable; only no (and false) is not", p_ == [True, True, False, False, True, True, True, True, False, True])
+    check("(c) parseCastable: web-only and a bare false are castable; only no is not", p_ == [True, True, False, False, True, True, True, True, True, True])
+    legacy = pg.evaluate("""async () => {
+      const c = await import('./js/config.js');
+      const san = c.sanitize({cams:[{id:'5B4LmH4JbnY',default:true,castable:false,castNote:'web-only'},{id:'u7kCTaCX_J4',default:true,castable:false},{id:'VM18f-IIUTw',default:true,castable:false,castNote:'no'}], mixes:[{id:'nCtOCLv6eFY'}]});
+      return { key: c.STORE_KEY, san: san.cams.map(x => x.castable) };
+    }""")
+    check("(c) STORE_KEY was bumped so a pre-fix last-good list is not reused", legacy["key"] == "windowSeat.sheetConfig.v2")
+    check("(c) sanitize: pre-fix false+web-only or a bare false is castable; false+no stays off", legacy["san"] == [True, True, False])
     ids = pg.evaluate("async()=>(await import('./js/data.js')).CAMS.map(c=>c.id)")
+    pg.close()
+    # A pre-fix last-good list under the old key must not be applied (STORE_KEY was bumped).
+    stale = {"at": 1, "cams": [
+        {"id": ids[0], "title": "A", "default": True, "castable": True},
+        {"id": ids[1], "title": "B", "default": True, "castable": True},
+        {"id": "STALECAM000", "title": "Stale", "default": True, "castable": False},
+    ], "mixes": [{"id": "nCtOCLv6eFY", "title": "M1", "en": "M1", "minutes": 60}]}
+    pg = b.new_page()
+    route(pg)
+    pg.add_init_script("localStorage.setItem('windowSeat.sheetConfig', " + json.dumps(json.dumps(stale)) + ")")
+    pg.goto(base + "/receiver.html?debug=1")
+    wait_until(pg, "()=>window.__receiver", 8000)
+    has_stale = pg.evaluate("async()=>(await import('./js/data.js')).CAMS.some(c=>c.id==='STALECAM000')")
+    check("(c) a pre-fix list under the old STORE_KEY is not applied", has_stale is False)
     pg.close()
 
     # Fixture list: 6 cams (built-in ids, no timezone so none sleeps): 2 yes, 3 web-only, 1 no.

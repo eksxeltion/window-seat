@@ -7,7 +7,7 @@ export const SHEET_ID = "1tw0g6C7S2HftYwe0hgKdAVgFFBeXga6uNIJNdD_JN94";
 export const SHEET_URL = `https://docs.google.com/spreadsheets/d/${SHEET_ID}/edit`;
 export const csvUrl = (tab) => `https://docs.google.com/spreadsheets/d/${SHEET_ID}/gviz/tq?tqx=out:csv&sheet=${encodeURIComponent(tab)}&headers=1`;
 
-const STORE_KEY = "windowSeat.sheetConfig";
+export const STORE_KEY = "windowSeat.sheetConfig.v2"; // bumped so a pre-fix last-good list is not reused as-is
 const FETCH_MS = 8000;
 const ID_RE = /^[A-Za-z0-9_-]{11}$/;
 
@@ -64,10 +64,14 @@ const truthy = (v, dflt) => {
 /** The Cams tab's `cast` column: only the explicit value "no" (any case or spacing) keeps a cam off the TV. Blank,
  *  missing, "yes", "web-only" or anything else means castable, so an older sheet without the column keeps every cam on
  *  the TV. "web-only" marks server-stitched ad (SSDAI) cams; since the www.youtube.com embed fix (docs/cast-ssdai.md)
- *  they play on the TV like any other cam, so the value is informational and no longer excludes a cam. */
-export function parseCastable(v) {
-  if (typeof v === "boolean") return v;
-  const t = String(v ?? "").trim().toLowerCase().replace(/[\s_-]+/g, "");
+ *  they play on the TV like any other cam, so the value is informational and no longer excludes a cam.
+ *  `note` is the original column (castNote or cast) when a stored cam also has a boolean flag. A bare boolean false
+ *  (pre-fix last-good list or older phone sender) cannot tell web-only from no, so it is treated as castable. */
+export function parseCastable(v, note) {
+  // Only a string note counts (Array#map would otherwise pass the index as the second argument).
+  const src = typeof note === "string" && note.trim() !== "" ? note : v;
+  if (typeof src === "boolean") return true;
+  const t = String(src ?? "").trim().toLowerCase().replace(/[\s_-]+/g, "");
   return t !== "no";
 }
 
@@ -104,6 +108,7 @@ export function buildConfig(camsCsv, mixesCsv) {
       default: truthy(r.in_rotation, true),
       timezone: String(r.timezone || base.timezone || "").trim().slice(0, 64),
       castable: parseCastable(r.cast), // blank or missing column: castable
+      castNote: String(r.cast || "").trim().slice(0, 40),
     });
   }
   const mixes = [];
@@ -159,8 +164,9 @@ export function sanitize(cfg) {
       channelUrl: /^https:\/\//.test(c.channelUrl || "") ? c.channelUrl : `https://www.youtube.com/watch?v=${c.id}`,
       default: c.default !== false,
       timezone: String(c.timezone || "").trim().slice(0, 64),
-      // Only an explicit false (or a web-only string) keeps a cam off the TV; older copies without the field stay castable.
-      castable: parseCastable(c.castable === undefined || c.castable === null ? "" : c.castable),
+      // Prefer the original column (castNote or cast). A bare false from a pre-fix list is treated as castable.
+      castable: parseCastable(c.castable === undefined || c.castable === null ? "" : c.castable, c.castNote ?? c.cast),
+      castNote: String(c.castNote ?? c.cast ?? "").trim().slice(0, 40),
     });
   }
   const mixes = [];

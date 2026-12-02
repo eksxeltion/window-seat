@@ -71,7 +71,7 @@ with sync_playwright() as p:
     check(f"menu shows sheet list: {label()!r}", label() == "List: Sheet, 23 cams, 16 mixes")
     check("cams panel rebuilt with the extra sheet row", pg.locator('#cams-list [data-id="TESTROW0001"]').count() > 0)
     check("credits include the new channel", "Tester" in pg.text_content("#credits-cams"))
-    check("config saved for next time", json.loads(pg.evaluate("()=>localStorage.getItem('windowSeat.sheetConfig')"))["cams"][-1]["id"] == "TESTROW0001")
+    check("config saved for next time", json.loads(pg.evaluate("()=>localStorage.getItem('windowSeat.sheetConfig.v2')"))["cams"][-1]["id"] == "TESTROW0001")
 
     # Reload with the sheet unreachable: the saved copy is used.
     pg.unroute("**/gviz/tq*"); sheet(pg.route, status=401)
