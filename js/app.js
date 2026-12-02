@@ -244,8 +244,8 @@ function tvCamIds() {
   return (checked.length ? checked : CAMS).map((c) => c.id);
 }
 
-/** The pool a casting TV actually rotates, mirroring the receiver's pool(): the ids sent by tvCamIds minus web-only
- *  cams; if none is castable, the castable default cams, then any castable cam; then the time-of-day rules. */
+/** The pool a casting TV actually rotates, mirroring the receiver's pool(): the ids sent by tvCamIds minus cams the sheet
+ *  marks `cast: no`; if none is castable, the castable default cams, then any castable cam; then the time-of-day rules. */
 function tvRotationCams(now = new Date()) {
   const ids = new Set(tvCamIds());
   const castable = (c) => c.castable !== false;
@@ -690,7 +690,7 @@ function skip(dir = 1) {
 function watchNow(camId) {
   if (!camById(camId)) return;
   if (isCasting() && camById(camId).castable === false) {
-    // Web-only (server-stitched ads, never plays on Cast): calm note, nothing goes to the TV.
+    // Cast: no (the sheet keeps this cam off the TV): calm note, nothing goes to the TV.
     syncRemoteMode();
     toast("Phone only. This cam does not play on the TV.");
     return;
@@ -1307,7 +1307,7 @@ function failedIds() {
   return new Set(Array.isArray(r.failedCams) ? r.failedCams : []);
 }
 
-/** Why a cam sits in the hidden Unavailable section, or "" when it belongs in the main list. Web-only cams are only
+/** Why a cam sits in the hidden Unavailable section, or "" when it belongs in the main list. Cams the sheet marks `cast: no` are only
  *  "Phone only" while casting: on the phone's own player they look and play like any other cam. */
 function unavailableReason(cam, casting, failed) {
   if (!cam) return "";
@@ -1346,7 +1346,7 @@ function renderCamsPanel(now = new Date()) {
   const failed = failedIds();
   const showing = showingCamId();
   // The real pool, including the fallback to the checked cams when every one of them is asleep. While casting the
-  // count follows the TV's own pool: web-only and failed cams never rotate there.
+  // count follows the TV's own pool: cast-no and failed cams never rotate there.
   const pool = new Set((casting ? tvRotationCams(now) : rotationCams(now)).map((c) => c.id));
   const checked = checkedCams();
   const awakeChecked = checked.filter((c) => !unavailableReason(c, casting, failed));

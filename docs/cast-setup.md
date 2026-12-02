@@ -120,3 +120,11 @@ If you are already casting, stop casting first, then switch and cast again. The 
 
 - Test page without a Cast device: https://window-seat-lemon.vercel.app/receiver.html?debug=1
 - This is for personal use. The receiver plays two YouTube embeds at once, which YouTube's embed rules don't allow for a published app.
+
+## Receiver embed settings (BL-26, build 2026-12-02.37)
+receiver.html runs as both apps (`48BEB59E` production and `CEB296EE` test). The cam IFrame player uses host
+`https://www.youtube.com`, no `origin` playerVar and one player only, and receiver.html sets
+`<meta name="referrer" content="strict-origin-when-cross-origin">` (vercel.json is not involved). This lets server-stitched ad
+(SSDAI) cams play on the TV, so the sheet's `cast` column value `web-only` no longer keeps a cam off the TV; only `no` does.
+Nothing in the receiver depends on the app id for playback: it is shown on the debug strip only. Anything meant for one app
+only must use `appIdConfirmed` in js/cast-config.js, which is false for an empty, missing or late id.

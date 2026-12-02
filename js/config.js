@@ -61,14 +61,14 @@ const truthy = (v, dflt) => {
   return ["true", "yes", "y", "1", "x", "on"].includes(t);
 };
 
-/** The Cams tab's `cast` column: only a web-only value (any case or spacing: "web-only", "web only", "webonly",
- *  "web_only", or "no") means the cam is not castable. Blank, missing or anything else means castable, so an older
- *  sheet without the column keeps every cam on the TV. Server-stitched ad (SSDAI) live cams never play in the IFrame
- *  player on Cast, so the sheet marks them web-only (docs/cast-ssdai.md). */
+/** The Cams tab's `cast` column: only the explicit value "no" (any case or spacing) keeps a cam off the TV. Blank,
+ *  missing, "yes", "web-only" or anything else means castable, so an older sheet without the column keeps every cam on
+ *  the TV. "web-only" marks server-stitched ad (SSDAI) cams; since the www.youtube.com embed fix (docs/cast-ssdai.md)
+ *  they play on the TV like any other cam, so the value is informational and no longer excludes a cam. */
 export function parseCastable(v) {
   if (typeof v === "boolean") return v;
   const t = String(v ?? "").trim().toLowerCase().replace(/[\s_-]+/g, "");
-  return !(t === "webonly" || t === "no");
+  return t !== "no";
 }
 
 /** Split a tags cell on commas or pipes: trimmed, lowercase, no empties. */

@@ -1,12 +1,23 @@
 # SSDAI live cams on Cast: what else could work
 
+## Update 2026-12-02 (BL-26): fixed, web-only cams now play on the TV
+The knobs below worked on a real CrKey (PR 57 experiment receiver, all 8 web-only cams played in one session): cam player
+`host: "https://www.youtube.com"` (not youtube-nocookie), NO `origin` playerVar, a `Referrer-Policy:
+strict-origin-when-cross-origin` (set with `<meta name="referrer">` in receiver.html), and exactly one cam YT.Player.
+The production receiver (js/receiver.js, receiver.html, build 2026-12-02.37) now does this. The music player is unchanged
+(youtube-nocookie, with origin): it was not part of the TV test, so music plus an SSDAI cam together is untested on a TV.
+The sheet's `cast` column: only `no` keeps a cam off the TV now (js/config.js parseCastable). `web-only` is castable, and
+the phone no longer says "Phone only" for those cams. Live sheet read 2026-12-02: the TV pool went from 93 to 149 cams.
+The per-cam load evidence is reset on every load and a blank or previous-cam video id never counts as the new cam
+(js/receiver.js beginLoad, onCamState, sampleMedia). The rest of this note is the original research, kept for history.
+
 Written by Claude Code, 2026-11-19. Research note, not a decision. Anything marked UNVERIFIED was not tested on a CrKey.
 
 ## The problem (measured)
 Live cams whose watch page has `playerConfig.daiConfig.enableServerStitchedDai=true` (server-stitched DAI, SSDAI) sit in
 BUFFERING with `getVideoLoadedFraction() == 0` in the YouTube IFrame player on our Cast receiver (Google TV, CrKey 1.56):
 34 of 34 fail, 0 of 34 working cams have the flag. The same cams play in the phone's IFrame player and in the official
-YouTube app on the TV. Build .33 marks them `web-only` in the sheet and fails any zero-media load after 8s.
+YouTube app on the TV. Build .33 marked them `web-only` in the sheet (kept them off the TV) and fails any zero-media load after 8s.
 
 ## Embedded IFrame player on the receiver: knobs we have not tried
 - Host: we use `https://www.youtube-nocookie.com`. Trying `https://www.youtube.com` is a one-line change. UNVERIFIED;

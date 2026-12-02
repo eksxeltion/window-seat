@@ -10,7 +10,7 @@ import { applyConfig, refreshFromSheet, listInfo } from "./config.js";
 import { camLocalTime, placeLine, rotationPool } from "./localtime.js";
 import { initTelemetry, capture, captureError, receiverTelemetryMessage, flushTelemetry, telemetryActive } from "./telemetry.js";
 
-export const BUILD = "2026-11-28.36"; // shown on the TV; bump on every receiver change
+export const BUILD = "2026-12-02.37"; // shown on the TV; bump on every receiver change
 const NAMESPACE = "urn:x-cast:com.windowseat";
 const CAF_URL = "https://www.gstatic.com/cast/sdk/libs/caf_receiver/v3/cast_receiver_framework.js";
 const YT_URL = "https://www.youtube.com/iframe_api";
@@ -149,8 +149,9 @@ function note(type, detail) {
 }
 
 const camById = (id) => CAMS.find((c) => c.id === id) || null;
-/* A web-only cam (the sheet's cast column, js/config.js parseCastable) never loads on the TV: not in rotation, not as
-   the start cam, and a phone request for one is ignored. It still plays on the phone. */
+/* A cam the sheet's cast column marks "no" (js/config.js parseCastable) never loads on the TV: not in rotation, not as
+   the start cam, and a phone request for one is ignored. It still plays on the phone. "web-only" (server-stitched ad
+   cams) is castable since the SSDAI embed fix (docs/cast-ssdai.md). */
 const isCastable = (c) => !!c && c.castable !== false;
 const castableById = (id) => isCastable(camById(id));
 const mixById = (id) => MIXES.find((m) => m.id === id) || null;
@@ -471,6 +472,14 @@ const errCode = (v) => {
     return "?";
   }
 };
+/** The video id the cam player reports right now, or "" (none, or the call failed). */
+const reportedVid = () => {
+  const v = quietly(() => camPlayer.getVideoData().video_id);
+  return typeof v === "string" ? v : "";
+};
+/** Playhead and loaded fraction only count for the requested cam: while the player reports a blank or another id they
+ *  belong to the previous video, so they are left out of telemetry rather than reported for this cam. */
+const ownSample = (camId, read) => (reportedVid() === camId ? fin(quietly(read)) : undefined);
 const sinceLoad = () => (trace && trace.at !== null ? fin(Date.now() - trace.at) : undefined);
 /* scope "load": the failure is the pending load of this cam, so the load trace belongs to it.
    scope "snapshot": only the live player state (for example a committed cam that stalled later). */
@@ -478,8 +487,8 @@ function camDiag(camId, scope) {
   const data = quietly(() => camPlayer.getVideoData()) || {};
   const vid = vidOr(quietly(() => data.video_id));
   const isLive = quietly(() => data.isLive);
-  const t = fin(quietly(() => camPlayer.getCurrentTime()));
-  const loadedRaw = fin(quietly(() => camPlayer.getVideoLoadedFraction()));
+  const t = ownSample(camId, () => camPlayer.getCurrentTime());
+  const loadedRaw = ownSample(camId, () => camPlayer.getVideoLoadedFraction());
   const loaded = loadedRaw === undefined ? undefined : Math.min(1, Math.max(0, loadedRaw));
   const muted = quietly(() => camPlayer.isMuted());
   const diag = {
@@ -675,7 +684,12 @@ function beginLoad(camId, reason = "rotate", origin = reason) {
   rotateReason = reason;
   rotateOrigin = origin;
   shownReason = reason === "cam" ? "pick" : reason;
-  pending = { camId, startedAt: Date.now(), loading: false, err5: 0, adSeen: false, lastPatientAt: Date.now(), cardShown: false, mediaAt: Date.now(), mediaSeen: false, noMedia: false, t0: undefined };
+  // Every per-cam baseline starts empty here (t0, mediaSeen, noMedia, stall, trace). prevId is the video the player
+  // still shows until it reports the new id; its samples and callbacks are not evidence for this cam. When the new
+  // cam is the same video as the one on screen, nothing counts until the player reports a non-PLAYING state for
+  // the new load (fresh), because a late PLAYING callback of the old playback looks identical.
+  const prevId = reportedVid() || s.camId || "";
+  pending = { camId, prevId, fresh: prevId !== camId, startedAt: Date.now(), loading: false, err5: 0, adSeen: false, lastPatientAt: Date.now(), cardShown: false, mediaAt: Date.now(), mediaSeen: false, noMedia: false, t0: undefined };
   trace = { at: null, states: [], ignoredPlaying: 0, otherVid: undefined, errors: [] };
   stall = null;
   showLoading(false);
@@ -695,8 +709,8 @@ function beginLoad(camId, reason = "rotate", origin = reason) {
 
 /* The wait, as telemetry fields for cam_shown and cam_failed (never throws). */
 function loadFields(mine) {
-  const t = fin(quietly(() => camPlayer.getCurrentTime()));
-  const loadedRaw = fin(quietly(() => camPlayer.getVideoLoadedFraction()));
+  const t = ownSample(mine.camId, () => camPlayer.getCurrentTime());
+  const loadedRaw = ownSample(mine.camId, () => camPlayer.getVideoLoadedFraction());
   const loaded = loadedRaw === undefined ? undefined : Math.min(1, Math.max(0, loadedRaw));
   return {
     load_ms: sinceLoad(),
@@ -800,16 +814,20 @@ function onCamState(e) {
   const code = e.data;
   if (code === YS.PLAYING || code === YS.BUFFERING) camMute();
   if (code === YS.PLAYING && !s.paused) setPauseCover(false);
-  if (pending && pending.loading && trace && trace.states.length < 24) trace.states.push(intOr(code, "?") + "@" + sinceLoad());
-  if (pending && pending.loading && code === YS.PLAYING) {
-    const vid = quietly(() => camPlayer.getVideoData().video_id);
-    if (!vid || vid === pending.camId) commitPending();
-    else if (trace) {
-      trace.ignoredPlaying++;
-      trace.otherVid = vidOr(vid);
-      pending.adSeen = true;
-      pending.mediaSeen = true; // an ad seen between watchdog ticks still counts: no no-media fast fail
-    }
+  if (!(pending && pending.loading)) return;
+  // Which video is this callback about? Only the player's reported id says. A blank id, or the id of the cam being
+  // replaced, is the previous slot's evidence: it is not traced, not an ad, and never commits the new cam.
+  const vid = reportedVid();
+  if (vid !== pending.camId && (!vid || vid === pending.prevId)) return;
+  if (trace && trace.states.length < 24) trace.states.push(intOr(code, "?") + "@" + sinceLoad());
+  if (vid === pending.camId) {
+    if (code !== YS.PLAYING) pending.fresh = true;
+    else if (pending.fresh) commitPending();
+  } else if (code === YS.PLAYING && trace) {
+    trace.ignoredPlaying++;
+    trace.otherVid = vidOr(vid);
+    pending.adSeen = true;
+    pending.mediaSeen = true; // an ad seen between watchdog ticks still counts: no no-media fast fail
   }
 }
 
@@ -867,8 +885,9 @@ function onCamError(e) {
 function pendingStalled() {
   const st = quietly(() => camPlayer.getPlayerState());
   if (st !== YS.UNSTARTED && st !== YS.BUFFERING) return false;
-  const vid = quietly(() => camPlayer.getVideoData().video_id);
-  if (vid && vid !== pending.camId) return false;
+  const vid = reportedVid();
+  if (vid && vid !== pending.camId && vid !== pending.prevId) return false; // another video: an ad, not a stuck load
+  if (vid === pending.camId) pending.fresh = true; // UNSTARTED or BUFFERING on its own id: the new load has started
   return true;
 }
 
@@ -877,8 +896,8 @@ function pendingStalled() {
 function pendingOtherVideo() {
   const st = quietly(() => camPlayer.getPlayerState());
   if (st !== YS.PLAYING && st !== YS.BUFFERING) return false;
-  const vid = quietly(() => camPlayer.getVideoData().video_id);
-  return !!vid && vid !== pending.camId;
+  const vid = reportedVid();
+  return !!vid && vid !== pending.camId && vid !== pending.prevId; // the replaced cam still showing is not an ad
 }
 
 /* Pending load watchdog. No playVideo while pending (it kills the pre-roll ad some live cams start with). A load that
@@ -892,6 +911,12 @@ function pendingOtherVideo() {
    been sampled at least twice without moving: a player without either call (or one that throws) never fast-fails, it
    keeps the 60s ceiling. */
 function sampleMedia(mine) {
+  // Not this cam's own video yet (blank id, the replaced cam, or a same-id reload that has not restarted): the
+  // playhead and loaded fraction are the previous video's, so they are neither a baseline nor evidence of media.
+  if (!mine.fresh || reportedVid() !== mine.camId) {
+    mine.noMedia = false;
+    return;
+  }
   const loaded = fin(quietly(() => camPlayer.getVideoLoadedFraction()));
   const t = fin(quietly(() => camPlayer.getCurrentTime()));
   let timeFrozen = false;
@@ -962,11 +987,14 @@ function camTick() {
 }
 
 function createCamPlayer() {
+  if (camPlayer) return; // never a second cam player
   camPlayer = new window.YT.Player("cam-player", {
-    host: "https://www.youtube-nocookie.com",
+    // SSDAI cams only load from www.youtube.com with no origin playerVar (TV-tested, docs/cast-ssdai.md). The page's
+    // Referrer-Policy meta tag (receiver.html) supplies the referrer the embed needs. Exactly one cam player exists.
+    host: "https://www.youtube.com",
     width: "100%",
     height: "100%",
-    playerVars: { autoplay: 1, mute: 1, controls: 0, disablekb: 1, fs: 0, iv_load_policy: 3, modestbranding: 1, rel: 0, playsinline: 1, origin: location.origin },
+    playerVars: { autoplay: 1, mute: 1, controls: 0, disablekb: 1, fs: 0, iv_load_policy: 3, modestbranding: 1, rel: 0, playsinline: 1 },
     events: {
       onReady: () => {
         camReady = true;

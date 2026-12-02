@@ -1,12 +1,14 @@
-"""Web-only cams (the sheet's `cast` column, build 2026-11-19.33). Server-stitched ad (SSDAI) live cams never play in
-the IFrame player on Cast, so the sheet marks them `web-only` and the TV never tries them:
-  (1) parsing: `cast` = web-only / Web Only / webonly / web_only / NO means castable:false; blank, `yes`, unknown and a
-      sheet without the column mean castable:true; sanitize (Cast channel and localStorage copies) keeps the flag;
+"""The sheet's `cast` column (build 2026-11-19.33, reworked in 2026-12-02.37 for BL-26). Server-stitched ad (SSDAI)
+cams used to be marked `web-only` and kept off the TV; the www.youtube.com embed fix lets them play there, so now only
+the explicit value `no` means castable:false (the opt-out mechanism is kept). Parts (2) and (3) model a cast-no cam
+with castable:false in a saved list:
+  (1) parsing: `cast` = NO / no means castable:false; blank, `yes`, `web-only` (any spelling), unknown and a sheet
+      without the column mean castable:true; sanitize (Cast channel and localStorage copies) keeps the flag;
       the built-in list is all castable.
-  (2) receiver: the start cam, in-order next/prev, the automatic rotation and the time-of-day pool never pick a web-only
-      cam; a phone request for one is ignored quietly (castSkip note, no load); a list where every cam is web-only rests
+  (2) receiver: the start cam, in-order next/prev, the automatic rotation and the time-of-day pool never pick a cast-no
+      cam; a phone request for one is ignored quietly (castSkip note, no load); a list where every cam is cast-no rests
       on the closed message with no tight loop, and a new castable list starts again.
-  (3) phone remote: while casting, web-only rows are hidden as "Phone only" (Show reveals them, disabled), a row tap sends nothing
+  (3) phone remote: while casting, cast-no rows are hidden as "Phone only" (Show reveals them, disabled), a row tap sends nothing
       to the TV; the local phone player still plays them.
 Runs against the stubbed YouTube API (tests/fake_youtube.js) and the mock Cast sender. telemetry_guard aborts the real
 telemetry hosts. Usage: test_cast_web_only.py BASE_URL"""
@@ -88,12 +90,12 @@ with sync_playwright() as p:
                parse: ['web-only','Web-Only','web only','webonly','web_only','no','No',' no ','', 'yes','maybe','true',undefined,null,false,true].map(c.parseCastable) };
     }''')
     print("parse:", u)
-    check("(1) cast column: yes castable; web-only / Web Only / WEBONLY / web_only / NO not; blank and unknown castable",
-          u["cast"] == [True, False, False, False, False, False, True, True, True])
+    check("(1) cast column: yes, every web-only spelling, blank and unknown castable; only NO is not",
+          u["cast"] == [True, True, True, True, True, False, True, True, True])
     check("(1) a sheet without the cast column: every cam castable (backward compatible)", u["old"] == [True, True])
-    check("(1) a row shorter than the header (cast cell missing): castable", u["short"] == [True, False])
-    check("(1) parseCastable: only web-only spellings and no are false", u["parse"] == [False, False, False, False, False, False, False, False, True, True, True, True, True, True, False, True])
-    check("(1) sanitize keeps castable (missing or null -> true, false and 'web-only' -> false)", u["san"] == [True, False, True, False, True])
+    check("(1) a row shorter than the header (cast cell missing): castable", u["short"] == [True, True])
+    check("(1) parseCastable: only no (any case or spacing) and false are false; web-only is castable", u["parse"] == [True, True, True, True, True, False, False, False, True, True, True, True, True, True, False, True])
+    check("(1) sanitize keeps castable (missing or null -> true, false -> false, 'web-only' -> true)", u["san"] == [True, False, True, True, True])
     check("(1) built-in list: every cam castable:true", u["bi"])
     check("(1) Cast channel copy: applyConfig and currentConfig carry castable", u["applied"] and u["cur"] == [["5B4LmH4JbnY", False], ["u7kCTaCX_J4", True]])
     pg.close()
