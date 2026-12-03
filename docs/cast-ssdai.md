@@ -61,3 +61,8 @@ YouTube app on the TV. Build .33 marked them `web-only` in the sheet (kept them 
 
 Most promising route: test the youtube.com host on the receiver first; if it fails, a small Google TV app using the
 official YouTube app intent for SSDAI cams is the only supported way to show them on the TV.
+
+## Experiment (2026-11-28)
+Ranked option 1 is built as a separate receiver for the test Cast app CEB296EE only: `receiver-ssdai.html`
+(youtube.com host, no `origin`, explicit Referrer-Policy, one player, always-on verdict strip). Production 48BEB59E and
+`receiver.html` are unchanged. Details and TV steps: docs/cast-ssdai-experiment.md.

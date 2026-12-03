@@ -1,0 +1,27 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Window Seat Receiver (SSDAI experiment)</title>
+  <meta name="color-scheme" content="dark">
+  <!-- SSDAI embed experiment (docs/cast-ssdai-experiment.md). For the test Cast app CEB296EE only; the production
+       receiver is receiver.html and is not touched by this page. Explicit referrer policy: the YouTube embed gets
+       this page's origin as Referer (vercel.json sends the same value as a header). -->
+  <meta name="referrer" content="strict-origin-when-cross-origin">
+  <meta http-equiv="Cache-Control" content="no-cache">
+  <link rel="stylesheet" href="css/receiver-ssdai.css?v=2026-12-01.ssdai3">
+  <!-- The Cast receiver framework is injected by js/receiver-ssdai.js (skipped with ?debug=1). -->
+  <script type="module" src="js/receiver-ssdai.js?v=2026-12-01.ssdai3"></script>
+</head>
+<body>
+  <video id="keepalive" loop muted autoplay playsinline style="position:fixed;width:1px;height:1px;opacity:0;pointer-events:none"></video>
+  <!-- One YouTube player only: the cam. No music player on this page. -->
+  <div id="cam"><div id="cam-player"></div></div>
+  <div id="ssdai-strip" role="status" aria-live="polite">
+    <div id="ssdai-verdict" class="v-loading">LOADING</div>
+    <div id="ssdai-lines"></div>
+    <div id="ssdai-summary" hidden></div>
+  </div>
+</body>
+</html>

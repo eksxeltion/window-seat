@@ -1,0 +1,30 @@
+/* SSDAI embed experiment receiver (receiver-ssdai.html). Not used by the production receiver.
+   Layout: the player gets the left 66% of the screen, the debug strip the right 32%. Nothing is drawn over the
+   player (YouTube Required Minimum Functionality: no overlays in front of an embedded player). */
+html, body { margin: 0; height: 100%; background: #000; overflow: hidden; color: #fff; }
+#cam { position: fixed; left: 0; top: 0; width: 66vw; height: 100vh; z-index: 1; }
+#cam-player, #cam iframe { width: 100%; height: 100%; border: 0; display: block; }
+/* Debug strip: always on for this page, sized to read from a couch (about 25 px on a 1080p TV). */
+#ssdai-strip {
+  position: fixed; left: 67vw; top: 0; width: 32vw; height: 100vh; z-index: 2; box-sizing: border-box;
+  padding: 3vh 0.8vw; background: #080c12; overflow: hidden;
+  font: max(18px, 1.3vw)/1.35 ui-monospace, "Roboto Mono", "DejaVu Sans Mono", monospace;
+  white-space: pre-line; overflow-wrap: anywhere; pointer-events: none;
+}
+#ssdai-verdict { font-size: 1.6em; font-weight: 700; letter-spacing: 0.02em; margin-bottom: 0.4em; }
+#ssdai-verdict.v-playing { color: #7ee08a; }
+#ssdai-verdict.v-stall, #ssdai-verdict.v-error { color: #ff7a7a; }
+#ssdai-verdict.v-loading, #ssdai-verdict.v-starting, #ssdai-verdict.v-other { color: #ffd27a; }
+
+/* Cycle summary (after the last cam): the player column shrinks and the summary takes the rest; still no overlap. */
+body.summary #cam { width: 30vw; }
+#ssdai-strip.summary { left: 31vw; width: 68vw; padding: 2vh 0.8vw; white-space: normal; }
+#ssdai-summary { font-size: max(18px, 1.35vw); line-height: 1.25; }
+#ssdai-summary[hidden] { display: none; }
+#ssdai-sum-head { font-size: 1.15em; font-weight: 700; margin-bottom: 0.5em; color: #ffd27a; }
+#ssdai-summary table { border-collapse: collapse; width: 100%; }
+#ssdai-summary th { text-align: left; color: #8aa0b8; font-weight: 600; padding: 0.1em 0.5em 0.3em 0; }
+#ssdai-summary td { padding: 0.25em 0.5em 0.25em 0; border-top: 1px solid #1c2733; white-space: pre-line; vertical-align: top; font-weight: 600; }
+#ssdai-summary tr.v-playing td:nth-child(4) { color: #7ee08a; }
+#ssdai-summary tr.v-stall td:nth-child(4), #ssdai-summary tr.v-error td:nth-child(4) { color: #ff7a7a; }
+#ssdai-summary tr.v-other td:nth-child(4) { color: #ffd27a; }
