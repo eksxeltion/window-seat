@@ -46,3 +46,13 @@ function resolve() {
 export const CAST_APP = resolve();
 /** The active Cast Application ID: every session start and app check uses this one. */
 export const CAST_APP_ID = CAST_APP === "test" ? CAST_APP_ID_TEST : CAST_APP_ID_PROD;
+
+/** True only when the receiver's CAF READY reported a non-empty application id equal to `wanted` (case-insensitive).
+ *  An empty, missing or late id is NOT confirmed. Any behavior meant for one registered app only must use this
+ *  (fail closed). Normal playback must never depend on it: production runs the same receiver.html as 48BEB59E and as
+ *  CEB296EE, and READY can be late or carry no id. The production receiver has no app-gated behavior today. */
+export function appIdConfirmed(reportedId, wanted) {
+  const a = typeof reportedId === "string" ? reportedId.trim().toLowerCase() : "";
+  const w = typeof wanted === "string" ? wanted.trim().toLowerCase() : "";
+  return a !== "" && w !== "" && a === w;
+}

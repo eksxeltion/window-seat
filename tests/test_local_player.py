@@ -13,7 +13,7 @@ if base.endswith(".html"):
 here = os.path.dirname(os.path.abspath(__file__))
 FAKE_YT = open(os.path.join(here, "fake_youtube.js")).read()
 MOCK = open(os.path.join(here, "mock_cast_sender.js")).read()
-BUILD = "2026-11-28.36"
+BUILD = "2026-12-02.37"
 TAGLINE = "Live windows onto the world, with soft music, made for your TV."
 PNG = base64.b64decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==")
 # Every page denies the Fullscreen API: the player must stay full bleed and keep playing anyway.
@@ -126,7 +126,7 @@ with sync_playwright() as p:
     pg.context.close()
 
     # Saved sheet copy with timezones and a fixed clock: "It's 9:51 AM in Tokyo." shape, sleeping rule, awake count.
-    pg = phone(init=f"localStorage.setItem('windowSeat.sheetConfig', {json.dumps(json.dumps(SAVED))})", clock=MOCK_NOW)
+    pg = phone(init=f"localStorage.setItem('windowSeat.sheetConfig.v2', {json.dumps(json.dumps(SAVED))})", clock=MOCK_NOW)
     t, line, cam = pg.text_content("#hero-time"), pg.text_content("#hero-line"), pg.text_content("#hero-cam")
     print("hero (saved list):", t, "|", line, "|", cam)
     check(f"hero: 'It's 9:51 AM in Tokyo.' or 'It's 11:51 AM in Sydney.' ({t})", t in ("It's 9:51 AM in Tokyo.", "It's 11:51 AM in Sydney."))

@@ -365,7 +365,7 @@ def state_rules(pg):
     pg.context.close()
 
     # ------------------------------------------------------------ missing or invalid timezone errs toward showing the cam
-    pg = phone(NIGHT_EU, init=f"localStorage.setItem('windowSeat.sheetConfig', {json.dumps(json.dumps(SAVED))})")
+    pg = phone(NIGHT_EU, init=f"localStorage.setItem('windowSeat.sheetConfig.v2', {json.dumps(json.dumps(SAVED))})")
     check("saved list: started", start(pg))
     open_cams(pg)
     for cid, label in (("Yzl9offu5g8", "blank"), ("z3OUPSoABJk", "invalid")):

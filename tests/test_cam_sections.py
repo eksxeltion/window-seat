@@ -227,7 +227,7 @@ with sync_playwright() as p:
     pg.context.close()
 
     # ------------------------------------------------------------ 5. All and None on the cams shown, with Undo
-    pg = phone("localStorage.setItem('windowSeat.sheetConfig', " + json.dumps(json.dumps(SAVED)) + ")")
+    pg = phone("localStorage.setItem('windowSeat.sheetConfig.v2', " + json.dumps(json.dumps(SAVED)) + ")")
     check("bulk: started", start(pg))
     pg.evaluate("()=>__mockCast.start()")
     pg.wait_for_timeout(400)
