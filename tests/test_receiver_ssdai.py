@@ -23,7 +23,7 @@ For the test Cast app CEB296EE only. Checks:
       and is recorded as STALL / ERROR, the summary table lists every id with verdict, first PLAYING, loaded fraction
       and a tally, cycle_cam / cycle_summary telemetry, ?vid= stays single-cam, phone cam picks ignored in the cycle;
   (f) the production receiver files are byte-identical to origin/main (when that ref exists), receiver.html still
-      creates its cam player on youtube-nocookie with origin, and production code never emits ssdai_experiment.
+      creates its one cam player on www.youtube.com with no origin (BL-26), and production code never emits ssdai_experiment.
 Fake YouTube (tests/fake_youtube.js), mocked CAF (tests/mock_caf_receiver.js); telemetry_guard aborts the real
 telemetry hosts. Usage: test_receiver_ssdai.py BASE_URL"""
 import json
@@ -533,8 +533,8 @@ with sync_playwright() as p:
     route(pg)
     pg.goto(base + "/receiver.html?debug=1")
     check("(f) receiver.html still loads", wait_until(pg, "()=>window.__yt && __yt.cam() && __yt.music()", 8000))
-    prod = pg.evaluate("()=>({host: __yt.cam().opts.host, origin: __yt.cam().opts.playerVars.origin, n: __yt.players.length})")
-    check("(f) receiver.html cam player: youtube-nocookie with origin, two players", prod["host"] == "https://www.youtube-nocookie.com" and prod["origin"] == base and prod["n"] == 2)
+    prod = pg.evaluate("()=>({host: __yt.cam().opts.host, hasOrigin: 'origin' in __yt.cam().opts.playerVars, n: __yt.players.length})")
+    check("(f) receiver.html cam player: www.youtube.com, no origin (BL-26), two players", prod["host"] == "https://www.youtube.com" and not prod["hasOrigin"] and prod["n"] == 2)
     pg.close()
     pg = b.new_page()
     route(pg, caf=True)
