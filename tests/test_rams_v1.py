@@ -76,7 +76,8 @@ BOX = "(sel)=>{const e=document.querySelector(sel); if(!e) return null; const r=
 
 
 def menu_structure(pg, tag, casting):
-    """The shared Rams v1 structure, casting or not."""
+    """The shared Rams v1 structure, casting or not. The 48dp Show/Hide button check applies while casting because the
+    fixture has a sheet "no" cam, the only thing that makes #cams-hidden-btn appear."""
     check(f"{tag}: Now playing card shown under the header, above the filters",
           pg.is_visible("#cams-now") and pg.evaluate("()=>{const n=document.querySelector('#cams-now').getBoundingClientRect(), h=document.querySelector('#panel-cams .panel-head').getBoundingClientRect(), f=document.querySelector('#panel-cams .cams-filters').getBoundingClientRect(); return n.top>=h.bottom-1 && n.bottom<=f.top+1}"))
     check(f"{tag}: Now playing says Now playing and the playing cam's title",
@@ -109,10 +110,18 @@ with sync_playwright() as p:
                  "channel": "C", "default": True, "timezone": "America/New_York"})
     regions[NYC] = "Americas"
     japan = [c for c in cams if regions[c["id"]] == "Japan"]
-    # Two Japan cams are web-only: Phone only while casting, normal on the phone's own player.
+    # Web-only / SSDAI cams are castable since BL-26: they sit in the main TV list while casting. Only the sheet's
+    # explicit cast "no" keeps a cam off the TV (Phone only, hidden behind the Show row). A bare castable:false without
+    # the original column is treated as castable, so the not-castable cam is marked through castNote.
     WEB = [japan[-1]["id"], japan[-2]["id"]]
+    NOCAST = [japan[-3]["id"]]
     for c in cams:
-        c["castable"] = c["id"] not in WEB
+        if c["id"] in WEB:
+            c["castable"], c["castNote"] = True, "web-only"
+        elif c["id"] in NOCAST:
+            c["castable"], c["castNote"] = False, "no"
+        else:
+            c["castable"] = True
     cfg = {"at": 1, "cams": cams, "mixes": [{"id": "nCtOCLv6eFY", "title": "M1", "en": "Mix one", "minutes": 60}]}
 
     def phone():
@@ -231,7 +240,7 @@ with sync_playwright() as p:
     pg.wait_for_timeout(400)
     pg.evaluate("()=>__mockCast.reply({type:'state',configured:false})")
     pg.wait_for_timeout(300)
-    on_tv = next(c["id"] for c in japan if c["id"] not in WEB)
+    on_tv = next(c["id"] for c in japan if c["id"] not in NOCAST)
     pg.evaluate(f"()=>__mockCast.reply({{type:'state',camId:'{on_tv}',camTitle:'X',mixId:'nCtOCLv6eFY',mixTitle:'Mix one',pinned:false,interval:60,volume:60,muted:false,paused:false,build:'{TV_BUILD}',failedCams:[]}})")
     pg.wait_for_timeout(300)
     check("casting: body.casting on, remote shown", pg.evaluate("()=>document.body.classList.contains('casting')") and pg.is_visible("#remote"))
@@ -255,9 +264,9 @@ with sync_playwright() as p:
     menu_structure(pg, "casting", True)
     check("casting: Now playing follows the TV's cam", pg.text_content("#cams-now-title") == next(c["title"] for c in cams if c["id"] == on_tv))
     # Unavailable cams hidden by default behind one Show row.
-    check("casting: Phone only cams hidden by default", all(not pg.is_visible(row(w)) for w in WEB) and pg.is_hidden("#cams-unavail"))
+    check("casting: only the sheet no cam is hidden by default, web-only cams sit in the main list", all(not pg.is_visible(row(w)) for w in NOCAST) and pg.is_hidden("#cams-unavail") and all(pg.evaluate("(s)=>{const r=document.querySelector(s); return r.closest('#cams-list')!==null && !r.closest('#cams-unavail')}", row(w)) for w in WEB))
     hid = pg.text_content("#cams-hidden-text")
-    check(f"casting: one quiet row says how many are hidden ({hid!r})", pg.is_visible("#cams-hidden-row") and hid == f"{len(WEB)} unavailable, hidden" and pg.text_content("#cams-hidden-btn") == "Show")
+    check(f"casting: one quiet row says how many are hidden ({hid!r})", pg.is_visible("#cams-hidden-row") and hid == f"{len(NOCAST)} unavailable, hidden" and pg.text_content("#cams-hidden-btn") == "Show")
     hr, dock = pg.evaluate(BOX, "#cams-hidden-row"), pg.evaluate(BOX, "#panel-cams .cams-dock")
     check("casting: the hidden row sits just above the dock", hr["bottom"] <= dock["top"] + 1)
     # Counts follow the TV pool and exclude phone-only cams.
@@ -265,26 +274,26 @@ with sync_playwright() as p:
     n = int(count.split()[0])
     in_pool = pg.evaluate("()=>[...document.querySelectorAll('#panel-cams .cam-row[data-in-pool=true]')].map(r=>r.dataset.id)")
     print("casting count:", count, len(in_pool))
-    check(f"casting: header count matches the TV pool and excludes Phone only cams ({count!r})",
-          re.fullmatch(r"\d+ in rotation(\. \d+ asleep\.)?", count) is not None and n == len(in_pool) and not set(WEB) & set(in_pool))
+    check(f"casting: header count matches the TV pool and includes web-only cams and excludes the no cam ({count!r})",
+          re.fullmatch(r"\d+ in rotation(\. \d+ asleep\.)?", count) is not None and n == len(in_pool) and not set(NOCAST) & set(in_pool) and all((w in in_pool) == bool(next(c for c in cams if c['id'] == w).get('default')) for w in WEB))
     shown_n = int(pg.text_content("#cams-shown").split()[0])
-    check(f"casting: the list count leaves the hidden cams out ({shown_n})", shown_n == len(cams) - len(WEB))
-    check("casting: the search placeholder counts only shown cams", pg.get_attribute("#cams-search", "placeholder") == f"Search {len(cams) - len(WEB)} cams")
+    check(f"casting: the list count leaves the hidden cams out ({shown_n})", shown_n == len(cams) - len(NOCAST))
+    check("casting: the search placeholder counts only shown cams", pg.get_attribute("#cams-search", "placeholder") == f"Search {len(cams) - len(NOCAST)} cams")
     shot(pg, "built-casting-412x915.png")
     # Show reveals the disabled Unavailable section.
     pg.click("#cams-hidden-btn")
     pg.wait_for_timeout(150)
     check("casting: Show reveals the Unavailable section", pg.is_visible("#cams-unavail") and pg.text_content("#cams-unavail-title") == "Unavailable")
-    look = [pg.evaluate("(s)=>{const r=document.querySelector(s); return {inSec: !!r.closest('#cams-unavail'), shown: r.offsetParent!==null, dis: r.querySelector('[data-action=toggle-cam]').getAttribute('aria-disabled'), mark: r.querySelector('.phone-mark').hidden ? '' : r.querySelector('.phone-mark').textContent}}", row(w)) for w in WEB]
+    look = [pg.evaluate("(s)=>{const r=document.querySelector(s); return {inSec: !!r.closest('#cams-unavail'), shown: r.offsetParent!==null, dis: r.querySelector('[data-action=toggle-cam]').getAttribute('aria-disabled'), mark: r.querySelector('.phone-mark').hidden ? '' : r.querySelector('.phone-mark').textContent}}", row(w)) for w in NOCAST]
     check(f"casting: Phone only rows are in that section, disabled, labeled ({look})", all(l["inSec"] and l["shown"] and l["dis"] == "true" and l["mark"] == "Phone only" for l in look))
-    check("casting: the row now reads Showing N unavailable with Hide", pg.text_content("#cams-hidden-text") == f"Showing {len(WEB)} unavailable" and pg.text_content("#cams-hidden-btn") == "Hide")
-    w_before = checked(pg, WEB[0])
+    check("casting: the row now reads Showing N unavailable with Hide", pg.text_content("#cams-hidden-text") == f"Showing {len(NOCAST)} unavailable" and pg.text_content("#cams-hidden-btn") == "Hide")
+    w_before = checked(pg, NOCAST[0])
     pg.evaluate("()=>__mockCast.sent.length=0")
-    pg.click(f"{row(WEB[0])} [data-action=toggle-cam]", force=True)
-    pg.click(f"{row(WEB[0])} [data-action=watch]", force=True)
+    pg.click(f"{row(NOCAST[0])} [data-action=toggle-cam]", force=True)
+    pg.click(f"{row(NOCAST[0])} [data-action=watch]", force=True)
     pg.wait_for_timeout(300)
     msgs = [json.loads(m["data"]) for m in pg.evaluate("()=>__mockCast.sent")]
-    check("casting: a Phone only row's checkbox does not change", checked(pg, WEB[0]) == w_before)
+    check("casting: a Phone only row's checkbox does not change", checked(pg, NOCAST[0]) == w_before)
     check("casting: a Phone only row tap sends no cam to the TV and explains", not any(m.get("type") == "cam" for m in msgs) and "Phone only" in (pg.text_content("#toast") or ""))
     pg.click("#cams-hidden-btn")
     check("casting: Hide hides them again", pg.is_hidden("#cams-unavail") and pg.text_content("#cams-hidden-btn") == "Show")
@@ -296,7 +305,7 @@ with sync_playwright() as p:
     pg.wait_for_timeout(200)
     n_after = int(pg.text_content("#cams-count").split()[0])
     check(f"casting: a TV-failed cam is hidden and counted out ({n_before} -> {n_after}, {pg.text_content('#cams-hidden-text')!r})",
-          not pg.is_visible(row(bad)) and pg.text_content("#cams-hidden-text") == f"{len(WEB) + 1} unavailable, hidden"
+          not pg.is_visible(row(bad)) and pg.text_content("#cams-hidden-text") == f"{len(NOCAST) + 1} unavailable, hidden"
           and n_after == n_before - (1 if was_in_pool else 0))
     pg.click("#cams-hidden-btn")
     reason = pg.text_content(f"{row(bad)} .badge")
@@ -309,18 +318,18 @@ with sync_playwright() as p:
     check("casting: Region with no unavailable matches hides the summary row", pg.is_hidden("#cams-hidden-row"))
     pg.click("#cams-f-region")
     pg.click('#cams-filter-menu [data-value="Japan"]')
-    check(f"casting: Region: Japan counts only its unavailable cams ({pg.text_content('#cams-hidden-text')!r})", pg.text_content("#cams-hidden-text") == f"{len(WEB)} unavailable matches, hidden")
+    check(f"casting: Region: Japan counts only its unavailable cams ({pg.text_content('#cams-hidden-text')!r})", pg.text_content("#cams-hidden-text") == f"{len(NOCAST)} unavailable match{'' if len(NOCAST) == 1 else 'es'}, hidden")
     pg.click("#cams-f-region")
     pg.click('#cams-filter-menu [data-value=""]')
-    pg.fill("#cams-search", next(c["title"] for c in cams if c["id"] == WEB[0]))
+    pg.fill("#cams-search", next(c["title"] for c in cams if c["id"] == NOCAST[0]))
     pg.click("#cams-hidden-btn")
-    check("casting: a search matching only a Phone only cam shows it after Show, with no empty line", pg.is_visible(row(WEB[0])) and pg.is_hidden("#cams-empty"))
+    check("casting: a search matching only a Phone only cam shows it after Show, with no empty line", pg.is_visible(row(NOCAST[0])) and pg.is_hidden("#cams-empty"))
     pg.click("#cams-hidden-btn")
     pg.click('#panel-cams [data-action="clear-search"]')
     pg.evaluate(f"()=>__mockCast.reply({{type:'state',camId:'{on_tv}',camTitle:'X',failedCams:[],build:'{TV_BUILD}'}})")
     pg.wait_for_timeout(200)
     # (3) Row tap while casting plays on the TV now, keeps rotation, does not pin or flip the checkbox.
-    tap = next(c["id"] for c in japan if c["id"] not in WEB and c["id"] != on_tv)
+    tap = next(c["id"] for c in japan if c["id"] not in NOCAST and c["id"] != on_tv)
     before = checked(pg, tap)
     pg.evaluate("()=>__mockCast.sent.length=0")
     pg.click(f"{row(tap)} [data-action=watch]")
