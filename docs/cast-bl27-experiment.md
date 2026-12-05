@@ -44,6 +44,18 @@ control; if it fails somewhere, that variant is broken on this TV regardless of 
 Note for slots shorter than 3.5s (only with a small `?slotMs=`): E's nudge never fires, so E reads S. The default 30s slot
 is fine.
 
+## Known limits (Codex review, 2026-12-05)
+- C: YouTube has deprecated `suggestedQuality` and documents `setPlaybackQuality()` as a no-op on the IFrame API, and the
+  quality getters may report nothing. The calls are made as specified and the strip and telemetry record what the API
+  returns, but a C result equal to A does not refute the codec/resolution hypothesis if the quality hint was ignored.
+- B starts a second autoplaying player next to the cam on purpose: production's receiver already does the same, and this
+  is an unpublished test app; it is the contention test, not a recommended configuration.
+- The CAF app-id check follows `receiver-ssdai.js`: a READY with a different app id refuses; if READY never comes
+  (10s) the run starts anyway for diagnosis and a later READY still checks the id.
+- Telemetry shares the existing module (install id, Cast session id as on every receiver). `?vid=` ids that are not in
+  the cam list are sent as `custom`. `music_active` is true only if the music player actually reached PLAYING;
+  `music_requested`, `nudged`, `hd_asked` and `autoplay_blocked` record what really happened in the slot.
+
 ## Cams (hardcoded, in this order; the TV never fetches the sheet)
 1. iQ7XJDXYSMo Mori Point (Chamberlin Nature)
 2. lmec_rcEIL4 Sharp Park Beach (Chamberlin Nature)

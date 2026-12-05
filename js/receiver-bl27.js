@@ -305,10 +305,12 @@ function destroyCam() {
 
 let musicPlayer = null;
 let musicState = null;
+let musicEverPlayed = false;
 function destroyMusic() {
   const old = musicPlayer;
   musicPlayer = null;
   musicState = null;
+  musicEverPlayed = false;
   if (old) quietly(() => old.destroy());
   for (const d of Array.from($("music").children)) d.remove();
 }
@@ -342,7 +344,10 @@ function startMusic(done) {
       onStateChange: (e) => {
         if (me !== musicPlayer) return;
         musicState = fin(e && e.data);
-        if (musicState === YS.PLAYING) setTimeout(go, MUSIC_LEAD_MS);
+        if (musicState === YS.PLAYING) {
+          musicEverPlayed = true;
+          setTimeout(go, MUSIC_LEAD_MS);
+        }
       },
       onError: (e) => me === musicPlayer && castEvent(`music onError ${e && e.data}`),
     },
@@ -351,6 +356,7 @@ function startMusic(done) {
 }
 
 function createCam(v, videoId) {
+  const curSlotGen = slotGen;
   const div = document.createElement("div");
   div.id = `cam-player-${++camSeq}`;
   $("cam").append(div);
@@ -371,6 +377,7 @@ function createCam(v, videoId) {
         dbg.yt = "ready";
         quietly(() => me.mute());
         if (!v.freshEach) loadVid();
+        armSlotTimers(v, curSlotGen);
         update("ready");
       },
       onStateChange: (e) => {
@@ -401,6 +408,26 @@ function createCam(v, videoId) {
   if (videoId) cfg.videoId = videoId; // variant E: constructed with the video, no loadVideoById
   const me = new window.YT.Player(div.id, cfg);
   camPlayer = me;
+}
+
+/* Variant C and E one-shot checks run from the moment the player is ready (a slow onReady must not skip them). */
+function armSlotTimers(v, g) {
+  if (v.hd) {
+    later(() => {
+      if (g !== slotGen || !camReady || x.state === YS.PLAYING || x.hdAsked) return;
+      x.hdAsked = true;
+      castEvent("setPlaybackQuality hd720");
+      quietly(() => camPlayer.setPlaybackQuality("hd720"));
+    }, HD_CHECK_MS);
+  }
+  if (v.freshEach) {
+    later(() => {
+      if (g !== slotGen || !camReady || x.state === YS.PLAYING || x.nudged || x.paused) return;
+      x.nudged = true;
+      castEvent("playVideo nudge");
+      quietly(() => camPlayer.playVideo());
+    }, NUDGE_MS);
+  }
 }
 
 function loadVid() {
@@ -440,39 +467,37 @@ function startSlot(i) {
   sl.musicActive = sl.v.music;
   if (sl.fresh) destroyCam();
   if (first && !sl.v.music) destroyMusic();
+  resetSlotState(sl);
+  x.loadAt = Date.now();
+  x.lastProgressAt = x.loadAt;
+  cy.endAt = x.loadAt + SLOT_MS;
   const go = () => g === slotGen && beginSlot(sl, g);
   if (first && sl.v.music) startMusic(go);
   else go();
 }
 
-function beginSlot(sl, g) {
+function resetSlotState(sl) {
   Object.assign(x, {
     vid: sl.cam.id,
     prevVid: cy.i > 0 ? SLOTS[cy.i - 1].cam.id : "",
     state: null, stateAt: 0, loaded: null, curTime: null, reportedVid: "", maxLoaded: 0, errorCode: null, errorAt: 0,
     otherSeen: false, confirmed: false, firstPlayingMs: null, trace: [], autoplayBlocked: false, lastPlayAdvanceAt: 0,
+    nudged: false, hdAsked: false,
   });
+}
+
+function beginSlot(sl, g) {
+  resetSlotState(sl);
   x.loadAt = Date.now();
   x.lastProgressAt = x.loadAt;
   x.verdictKey = "";
   cy.endAt = x.loadAt + SLOT_MS;
   later(() => g === slotGen && endSlot(), SLOT_MS);
-  if (sl.v.hd) {
-    later(() => {
-      if (g !== slotGen || !camReady || x.state === YS.PLAYING) return;
-      castEvent("setPlaybackQuality hd720");
-      quietly(() => camPlayer.setPlaybackQuality("hd720"));
-    }, HD_CHECK_MS);
-  }
-  if (sl.v.freshEach) {
-    later(() => {
-      if (g !== slotGen || !camReady || x.state === YS.PLAYING) return;
-      castEvent("playVideo nudge");
-      quietly(() => camPlayer.playVideo());
-    }, NUDGE_MS);
-  }
   if (sl.fresh) createCam(sl.v, sl.v.freshEach ? sl.cam.id : "");
-  else loadVid();
+  else {
+    loadVid();
+    armSlotTimers(sl.v, g); // a reused player is already ready
+  }
   update("slot_start");
 }
 
@@ -501,7 +526,7 @@ function endSlot() {
   cy.results.push(res);
   emit("slot", {
     variant: sl.v.key,
-    vid: sl.cam.id,
+    vid: CAMS.some((c) => c.id === sl.cam.id) ? sl.cam.id : "custom", // an arbitrary ?vid= is never sent
     verdict: res.verdict,
     first_playing_ms: res.firstPlayingMs === null ? undefined : res.firstPlayingMs,
     loaded_frac_max: Math.round(res.maxLoaded * 1000) / 1000,
@@ -512,7 +537,11 @@ function endSlot() {
     levels: lv ? lv.join(" ") : undefined,
     duration: res.duration === null ? undefined : Math.round(res.duration),
     is_live: res.isLive === null ? undefined : res.isLive,
-    music_active: !!sl.musicActive,
+    music_active: !!sl.musicActive && musicEverPlayed,
+    music_requested: !!sl.musicActive,
+    nudged: x.nudged,
+    hd_asked: x.hdAsked,
+    autoplay_blocked: x.autoplayBlocked,
     fresh_player: !!sl.fresh,
     host: sl.v.host,
     origin_set: sl.v.origin,
@@ -541,7 +570,7 @@ function finishRun() {
   const rows = RUN_VARIANTS.map((v) => cy.results.filter((r) => r.variant === v.key));
   emit("summary", {
     variants: RUN_VARIANTS.map((v) => v.key).join(""),
-    vids: RUN_CAMS.map((c) => c.id).join(","),
+    vids: RUN_CAMS.map((c) => (CAMS.some((k) => k.id === c.id) ? c.id : "custom")).join(","),
     cells: rows.map((r, i) => `${RUN_VARIANTS[i].key}:${r.map(cell).join("/")}`).join(" "),
     tallies: rows.map((r, i) => `${RUN_VARIANTS[i].key}:${tallyText(tally(r))}`).join(" "),
   });
@@ -550,7 +579,10 @@ function finishRun() {
   render();
 }
 
+let summaryBuilt = false;
 function renderSummary() {
+  if (summaryBuilt) return;
+  summaryBuilt = true;
   const strip = $("bl-strip");
   const box = $("bl-summary");
   if (!strip || !box) return;
