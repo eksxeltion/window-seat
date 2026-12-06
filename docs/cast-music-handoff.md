@@ -44,7 +44,7 @@ fade and gap on every regular cam were an unneeded cost, so since build 2026-12-
 - Each cam object has a boolean `webOnly` (js/config.js `parseWebOnly`): true only when the sheet's Cams-tab `cast` value
   is exactly "web-only" (case, spacing, `_` and `-` ignored). `parseCastable` is unchanged (web-only stays castable).
   The flag is set by `buildConfig`, kept by the saved last-good list, and by the phone's `config` message to the TV (cast.js
-  sends `currentConfig()`, which carries `webOnly` and `castNote`). `sanitize` derives it from `castNote` when a stored or
+  sends `currentConfig()`, which carries `webOnly` and `castNote`). `sanitize` keeps an explicit boolean and derives it from `castNote` only when a stored or
   phone cam has no field (older lists), and built-in cams (js/data.js) are `webOnly: false`. `isWebOnlyCam(c)` in
   js/receiver.js is the single place the receiver asks.
 - Web-only cam load: the full cycle above (fade out, destroy, load, rebuild after PLAYING + 2 s, 10 s fallback).
@@ -64,7 +64,10 @@ fade and gap on every regular cam were an unneeded cost, so since build 2026-12-
   music still returns (fallback, next cam PLAYING or the 0.5 s all-failed rebuild). A web-only cam never uses it. One
   `music_fallback` event per fallback (`cam_id`, `why`, `outcome` = `recovered`, `failed` or `superseded`, `mode`), sent
   when it resolves, plus `musicFallback` and `musicFallbackResult` debug notes. This is separate from the error 5
-  reload (PR 51), which is unchanged.
+  reload (PR 51): for a regular cam that reload leaves the music alone, and the safety net does not start while the error 5
+  reload is queued. The class is re-read when the load is dispatched, so a list update that marks the loading cam web-only
+  during the blackout still gets the teardown. Known gap (inherited): if both music rebuild attempts fail while a cam stays
+  pinned, the music returns at the next cam load.
 
 ## Rotation spacing (BL-30)
 Never two web-only cams back to back on the TV. `pick(fromId, dir, auto)` in js/receiver.js: with `auto` true (rotation

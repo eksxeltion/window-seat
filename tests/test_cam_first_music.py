@@ -515,7 +515,7 @@ with sync_playwright() as p:
     check("9: a rebuild reported the resumed position (123 s)", bool(r2))
     check("9: cam_ms and gap_ms are numbers for a cam_playing rebuild", all(isinstance(e["gap_ms"], int) and (e["cam_ms"] is None or isinstance(e["cam_ms"], int)) for e in rebuilds), rebuilds[:2])
     cam_ids = [e["cam_id"] for e in rebuilds if e["reason"] in ("cam_playing", "start")]
-    check("9: never two cam_playing/start rebuilds in a row for one cam load", all(a != b for a, b in zip(cam_ids, cam_ids[1:])), cam_ids)
+    check("9: never two cam_playing/start rebuilds in a row for one cam load", all(a != b for a, b in zip(cam_ids, cam_ids[1:])), [(e["cam_id"][:4], e["reason"], e["cam_ms"], e["gap_ms"]) for e in rebuilds])
     started = evs("mix_started")
     check("9: mix_started fires per mix selection, not per rebuild (fewer than the rebuilds)", len(started) < len(rebuilds), [len(started), len(rebuilds)])
     check("9: mix_started: one per page start (4), one per phone mix pick (2) and ENDED next (1): 7, never one per rebuild", len(started) == 7, [e["mix_id"] for e in started])

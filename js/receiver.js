@@ -634,6 +634,7 @@ function pool() {
 function idleNoCastable() {
   note("noCastableCams", { cams: CAMS.length });
   noCastableIdle = true;
+  musicFbResolve("superseded");
   castEvent("no castable cams");
   token++;
   pending = null;
@@ -732,9 +733,14 @@ function beginLoad(camId, reason = "rotate", origin = reason) {
     if (web) musicTeardownStart();
   }
   if (!web && !musicPlayer && !musicOut && !musicEver && !musicHeld) musicScheduleRebuild("cam_playing", 0); // first cam: music at once
-  const music = { web, leave: leaveMusic };
   setTimeout(() => {
     if (my !== token) return;
+    // Re-read the class at dispatch: a list update during the blackout may have changed the cam's webOnly flag.
+    const webNow = isWebOnlyCam(camById(camId));
+    if (webNow && !web && musicPlayer && !musicOut) {
+      musicCycleCancel();
+      musicTeardownStart();
+    }
     const go = () => {
       if (my !== token) return;
       pending.loading = true;
@@ -743,13 +749,13 @@ function beginLoad(camId, reason = "rotate", origin = reason) {
       pending.mediaAt = pending.startedAt;
       camMute();
       trace.at = Date.now();
-      camCycle = { camId, loadAt: trace.at, playedAt: 0, settleMs: music.web ? MUSIC_SETTLE_MS : MUSIC_REGULAR_SETTLE_MS };
+      camCycle = { camId, loadAt: trace.at, playedAt: 0, settleMs: webNow ? MUSIC_SETTLE_MS : MUSIC_REGULAR_SETTLE_MS };
       if (!musicPlayer) musicArmFallback(reason);
       quietly(() => camPlayer.loadVideoById(camId));
       camMute();
     };
     // A regular cam never waits for the music, except for a fade-out a web-only load already started (it must finish).
-    if (music.web || musicOut) whenMusicGone(go);
+    if (web || webNow || musicOut) whenMusicGone(go);
     else go();
   }, s.camId ? FADE_MS : 0);
 }
@@ -919,7 +925,7 @@ function onCamError(e) {
           if (pending !== mine || mine.err5 !== 1) return;
           // BL-27: a music player the fallback rebuilt while this cam was still pending goes first (fade out, destroy),
           // so the reload never runs next to a live music player. err5 stays 1 meanwhile (the watchdog keeps waiting).
-          whenMusicGone(() => {
+          const reload = () => {
             if (pending !== mine || mine.err5 !== 1) return;
             mine.err5 = 2;
             // The reload is a fresh attempt: it gets its own CAM_NO_MEDIA_MS no-media clock (the 60s cap still counts
@@ -928,10 +934,13 @@ function onCamError(e) {
             mine.noMedia = false;
             mine.t0 = undefined;
             camMute();
-            musicArmFallback("retry");
+            if (!musicPlayer) musicArmFallback("retry");
             quietly(() => camPlayer.loadVideoById(camId));
             camMute();
-          });
+          };
+          // BL-29: a regular cam's reload leaves the music alone; only a web-only cam waits for the music to be gone.
+          if (isWebOnlyCam(camById(camId))) whenMusicGone(reload);
+          else reload();
         }, ERR5_RETRY_MS);
         return;
       }
@@ -1484,7 +1493,7 @@ function musicFbResolve(outcome) {
 }
 
 function musicSafetyNet(mine, why) {
-  if (mine.musicRetried || !mine.loading || !musicPlayer) return false;
+  if (mine.musicRetried || !mine.loading || !musicPlayer || mine.err5 === 1) return false; // err5 === 1: its reload is queued
   if (isWebOnlyCam(camById(mine.camId))) return false;
   const my = token;
   mine.musicRetried = true;
@@ -1669,6 +1678,7 @@ function handle(raw, senderId) {
       if (s.pinned && pending && rotateOrigin === "rotate" && castableById(s.camId)) {
         if (pending.loading || quietly(() => camPlayer.getVideoData().video_id) !== s.camId) beginLoad(s.camId, "retry");
         else {
+          musicFbResolve("superseded");
           token++;
           pending = null;
           fadeTo(false);

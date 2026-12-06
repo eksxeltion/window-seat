@@ -75,11 +75,13 @@ export function parseCastable(v, note) {
   return t !== "no";
 }
 
-/** BL-29: true only when the cast column is exactly "web-only" (case, spacing, "_" and "-" variants ignored). A bare
- *  boolean flag from a stored or phone cam is used only when no text note exists. Keeps parseCastable unchanged. */
+/** BL-29: true only when the cast column is exactly "web-only" (case, spacing, "_" and "-" variants ignored). An explicit
+ *  boolean flag (set by buildConfig, kept in saved lists and phone messages) wins, so a long note truncated in castNote
+ *  cannot flip it; a cam without the field (older saved list) is derived from the text note. parseCastable is unchanged. */
 export function parseWebOnly(note, flag) {
+  if (typeof flag === "boolean") return flag;
   if (typeof note === "string" && note.trim() !== "") return note.trim().toLowerCase().replace(/[\s_-]+/g, "") === "webonly";
-  return flag === true;
+  return false;
 }
 
 /** Split a tags cell on commas or pipes: trimmed, lowercase, no empties. */

@@ -217,6 +217,35 @@ with sync_playwright() as p:
     check("5/web: the music still comes back", wait_until(pg, "()=>__yt.music() && __yt.music().state===1", 16000) and alive_music(seq(pg)) == 1)
     pg.close()
 
+
+    # Codex review fixes: (1) an error 5 reload of a regular cam leaves the live music alone
+    pg, ids = sn_page()
+    mi = pg.evaluate("()=>window.__yt.players.indexOf(__yt.music())")
+    m = mark(pg)
+    pg.evaluate("(t)=>{window.__stall=[t]}", ids[1])  # the cam stays pending, so the error 5 belongs to its load
+    send(pg, {"type": "next"})
+    wait_until(pg, "(a)=>window.__seq.slice(a[1]).some(e=>e.k==='call'&&e.kind==='cam'&&e.n==='loadVideoById'&&e.a[0]===a[0])", 6000, [ids[1], m])
+    pg.wait_for_timeout(1700)
+    pg.evaluate("()=>__yt.cam().opts.events.onError({data:5})")
+    wait_until(pg, "(a)=>window.__seq.slice(a[1]).filter(e=>e.k==='call'&&e.kind==='cam'&&e.n==='loadVideoById'&&e.a[0]===a[0]).length>=2", 8000, [ids[1], m])
+    s = seq(pg)[m:]
+    check("5/err5: a regular cam's error 5 reload ran (second load)", len([e for e in calls(s, "cam", "loadVideoById") if e["a"] == [ids[1]]]) == 2)
+    check("5/err5: the music was not touched (no destroy, no volume ramp)", not calls(s, "music", "destroy") and not calls(s, "music", "setVolume"))
+    pg.close()
+    # (2) a list update that marks the loading cam web-only during the blackout makes the load use the handoff
+    pg, ids = sn_page()
+    m = mark(pg)
+    send(pg, {"type": "next"})
+    cfg = pg.evaluate("async(t)=>{const d=await import('./js/data.js');return {cams:d.CAMS.map(c=>({...c,castNote:c.id===t?'web-only':'',webOnly:c.id===t})),mixes:d.MIXES}}", ids[1])
+    send(pg, {"type": "config", **cfg})
+    check("5/flip: the reclassified cam shows", wait_until(pg, "(c)=>__receiver.state.camId===c", 20000, ids[1]))
+    s = seq(pg)[m:]
+    ld = [e for e in calls(s, "cam", "loadVideoById") if e["a"] == [ids[1]]]
+    dest = calls(s, "music", "destroy")
+    check("5/flip: the music was destroyed before that cam's load (no live music beside a web-only cam)", ld and dest and dest[0]["t"] <= ld[0]["t"])
+    check("5/flip: the music returns as one player", wait_until(pg, "()=>__yt.music() && __yt.music().state===1", 16000) and alive_music(seq(pg)) == 1)
+    pg.close()
+
     check("no page errors", not errs, errs[:3])
     b.close()
 
