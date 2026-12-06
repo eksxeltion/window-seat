@@ -21,10 +21,21 @@
 }
 html, body { margin: 0; height: 100%; background: var(--color-field); overflow: hidden; color: var(--color-overlay-ink); font-family: var(--font-ui); }
 
-/* The cam iframe is 112% of the screen, centered (6% cropped on every side), so YouTube's title bar at the top and its
-   "More videos" strip at the bottom fall outside the 1920x1080 frame. No pointer events reach it. */
+/* BL-32 Cam view. Default "Whole picture": the 16:9 cam frame fits inside the screen (contain), centered, never cropped;
+   the rest of #cam is the night field, so a 4:3 screen shows bars and nothing else. "Fill screen" (html[data-cam-view=fill],
+   set from the phone) is the old crop: the iframe is 112% of the screen, centered (6% cropped on every side), so YouTube's
+   title bar at the top and its "More videos" strip at the bottom fall outside the frame. Whole picture relies on the
+   player's own chrome settings (controls 0, iv_load_policy 3, modestbranding, rel 0), the pause cover, and our unavailable
+   message to keep YouTube chrome away; it is untested on a real TV. No pointer events reach the iframe either way. */
 #cam { position: fixed; inset: 0; background: var(--color-field); z-index: 1; overflow: hidden; }
-#cam iframe, #cam-player { position: absolute; left: -6%; top: -6%; width: 112%; height: 112%; border: 0; display: block; pointer-events: none; }
+#cam iframe, #cam-player {
+  position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%);
+  width: min(100vw, calc(100vh * 16 / 9)); height: min(100vh, calc(100vw * 9 / 16));
+  border: 0; display: block; pointer-events: none;
+}
+html[data-cam-view="fill"] #cam iframe, html[data-cam-view="fill"] #cam-player {
+  left: -6%; top: -6%; width: 112%; height: 112%; transform: none;
+}
 
 #blackout { position: fixed; inset: 0; z-index: 2; background: var(--color-field); opacity: 0; transition: opacity 0.4s ease; pointer-events: none; }
 #blackout.on { opacity: 1; }

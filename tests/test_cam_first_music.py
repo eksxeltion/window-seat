@@ -1,4 +1,4 @@
-"""BL-27 + BL-29: cam first, music after (production receiver, build 2026-12-06.39). Docs: docs/cast-music-handoff.md.
+"""BL-27 + BL-29: cam first, music after (production receiver, build 2026-12-06.40). Docs: docs/cast-music-handoff.md.
 On the TV a live music YT.Player at the moment a cam loads stalls a web-only (SSDAI) cam; a fresh music player created
 after the cam reached PLAYING coexists. Since BL-29 only web-only cams use the handoff, so this test seeds a saved list
 in which EVERY cam is web-only (cast column "web-only"); tests/test_bl29_music_scope.py covers regular cams.

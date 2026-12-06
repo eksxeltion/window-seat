@@ -155,14 +155,20 @@ with sync_playwright() as p:
     check(f"lower third glass uses --color-overlay ({tok['capBg']})", tok["capBg"] == "rgba(10, 26, 38, 0.78)")
     check(f"Paused pill uses --color-overlay-strong ({tok['pillBg']})", tok["pillBg"] == "rgba(10, 26, 38, 0.86)")
 
-    # ------------------------------------------------------------ cam iframe: 112%, centered, no pointer events
-    cam = rx.evaluate("""()=>{const e=document.querySelector('#cam-player'), r=e.getBoundingClientRect(), cs=getComputedStyle(e);
+    # ------------------------------------------------------------ cam iframe: Whole picture by default (BL-32), Fill screen = 112% crop
+    PROBE = """()=>{const e=document.querySelector('#cam-player'), r=e.getBoundingClientRect(), cs=getComputedStyle(e);
         return {x:r.x, y:r.y, w:r.width, h:r.height, pe:cs.pointerEvents, ov:getComputedStyle(document.querySelector('#cam')).overflow,
-                rule:[...document.styleSheets].flatMap(s=>{try{return [...s.cssRules]}catch(e){return []}}).some(r=>r.selectorText && r.selectorText.includes('#cam iframe') && r.style.width==='112%' && r.style.pointerEvents==='none')}}""")
-    check(f"cam player is 112% of 1920x1080 ({cam['w']:.1f}x{cam['h']:.1f})", abs(cam["w"] - 1920 * 1.12) <= 1 and abs(cam["h"] - 1080 * 1.12) <= 1)
-    check(f"cam player is centered ({cam['x']:.1f}, {cam['y']:.1f})", abs(cam["x"] + 1920 * 0.06) <= 1 and abs(cam["y"] + 1080 * 0.06) <= 1)
+                rule:[...document.styleSheets].flatMap(s=>{try{return [...s.cssRules]}catch(e){return []}}).some(r=>r.selectorText && r.selectorText.includes('#cam iframe') && r.selectorText.includes('fill') && r.style.width==='112%')}}"""
+    cam = rx.evaluate(PROBE)
+    check(f"default Whole picture: cam player is the whole 1920x1080 screen, no overscale ({cam['w']:.1f}x{cam['h']:.1f} at {cam['x']:.1f},{cam['y']:.1f})",
+          abs(cam["w"] - 1920) <= 1 and abs(cam["h"] - 1080) <= 1 and abs(cam["x"]) <= 1 and abs(cam["y"]) <= 1)
+    rx.evaluate("()=>__receiver.send(JSON.stringify({type:'settings',camView:'fill'}))")
+    cam = rx.evaluate(PROBE)
+    check(f"Fill screen: cam player is 112% of 1920x1080 ({cam['w']:.1f}x{cam['h']:.1f})", abs(cam["w"] - 1920 * 1.12) <= 1 and abs(cam["h"] - 1080 * 1.12) <= 1)
+    check(f"Fill screen: cam player is centered ({cam['x']:.1f}, {cam['y']:.1f})", abs(cam["x"] + 1920 * 0.06) <= 1 and abs(cam["y"] + 1080 * 0.06) <= 1)
     check(f"cam player has pointer-events none, #cam clips ({cam['pe']}, {cam['ov']})", cam["pe"] == "none" and cam["ov"] == "hidden")
-    check("the #cam iframe rule itself is 112% with pointer-events none (the real API swaps in an iframe)", cam["rule"])
+    check("the Fill screen #cam iframe rule itself is 112% (the real API swaps in an iframe)", cam["rule"])
+    rx.evaluate("()=>__receiver.send(JSON.stringify({type:'settings',camView:'whole'}))")
     music = rx.evaluate("()=>{const r=document.querySelector('#music-player').getBoundingClientRect(); return [r.width, r.height]}")
     check(f"music player untouched at 356x200 ({music})", music == [356, 200])
 

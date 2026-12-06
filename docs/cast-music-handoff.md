@@ -1,4 +1,4 @@
-# Cast receiver: cam first, music after (BL-27, build 2026-12-06.39)
+# Cast receiver: cam first, music after (BL-27, build 2026-12-06.40)
 
 ## Why
 On the real TV (test app CEB296EE, rounds 1 and 2, 2026-12-05) a web-only (SSDAI) cam stalls (loaded 0, no error)
@@ -39,7 +39,7 @@ the rebuilt player unchanged.
 ## Scope (BL-29): web-only cams only, plus a stall safety net
 Build .38 applied the handoff to every cam load because the receiver could not tell SSDAI cams apart. TV evidence (Dec 5):
 only web-only (SSDAI) cams stall next to a live music player; regular cams were fine with music playing (build .37). The
-fade and gap on every regular cam were an unneeded cost, so since build 2026-12-06.39:
+fade and gap on every regular cam were an unneeded cost, so since build 2026-12-06.40:
 
 - Each cam object has a boolean `webOnly` (js/config.js `parseWebOnly`): true only when the sheet's Cams-tab `cast` value
   is exactly "web-only" (case, spacing, `_` and `-` ignored). `parseCastable` is unchanged (web-only stays castable).
@@ -77,6 +77,11 @@ regular cams failed, asleep or off) falls back to the plain next cam, so rotatio
 honored exactly: the `cam` command (a tap, "Show a cam now", pin) never goes through `pick`, and the next and prev buttons
 count as MANUAL: they call `pick` without `auto`, so next is the next cam in the list as before. Only the timer and the
 skip are spaced. Phone-only local playback has no music handoff and is not spaced.
+
+## Include web-only cams (BL-31)
+The phone can turn web-only cams out of the TV's automatic rotation (docs/design.md, Cast settings). The music handoff and the
+spacing rule above only matter for web-only cams that do play: with the switch off they only happen for a cam picked by hand,
+and when the whole list is web-only the receiver keeps rotating them as before.
 
 ## Debug strip and telemetry
 The debug strip line "cam ... | mix ..." ends with `music: rebuilt N x, gap Xs` (rebuild count, last gap). Nothing is
