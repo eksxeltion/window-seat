@@ -433,6 +433,25 @@ with sync_playwright() as p:
     t = [e for e in pg.evaluate("()=>__bl27Debug.telemetry") if e["phase"] == "slot"][0]
     check("(g) F: cam dies after the music joins -> LOST and lost_after_music true", t["verdict"] == "LOST" and t["lost_after_music"] is True and t["cam_alive_end"] is False and t["music_state_end"] == 1)
     pg.close()
+    # A different video still PLAYING at slot end must not count as this cam being alive.
+    pg = page2(f"variant=N&vid={MORI}&slotMs=6000")
+    wait_until(pg, "()=>__bl27Debug.verdictKey==='playing'", 4000)
+    pg.wait_for_timeout(400)
+    pg.evaluate("()=>{const c=__yt.cam(); c.vid='dQw4w9wgXcQ'; c._set(1)}")
+    check("(g) LOST: other video still PLAYING", wait_until(pg, DONE, 10000))
+    t = [e for e in pg.evaluate("()=>__bl27Debug.telemetry") if e["phase"] == "slot"][0]
+    check("(g) LOST: other video at end -> LOST and cam_alive_end false (same identity rule)", t["verdict"] == "LOST" and t["cam_alive_end"] is False)
+    pg.close()
+    # Z: cam dies while music is paused, before the 1.5s resume: lost, but not lost_after_music
+    pg = page2(f"variant=Z&vid={MORI}&slotMs=8000")
+    wait_until(pg, "()=>__yt.cam() && __yt.cam().state===1", 12000)
+    pg.wait_for_timeout(600)  # long enough for confirmed PLAYING, still inside the 1.5s pause window
+    pg.evaluate("()=>__yt.cam()._set(2)")
+    # resume would be 1.5s after PLAYING; dying here is still during the pause window
+    check("(g) Z: slot done after cam dies during pause", wait_until(pg, DONE, 12000))
+    t = [e for e in pg.evaluate("()=>__bl27Debug.telemetry") if e["phase"] == "slot"][0]
+    check("(g) Z: cam dies during the music pause -> LOST, lost_after_music false", t["verdict"] == "LOST" and t["lost_after_music"] is False and t["cam_alive_end"] is False and t["music_paused_during_load"] is True)
+    pg.close()
     pg = page2(f"variant=P&vid={MORI}&slotMs=2500")
     wait_until(pg, DONE, 12000)
     t = [e for e in pg.evaluate("()=>__bl27Debug.telemetry") if e["phase"] == "slot"][0]
@@ -526,10 +545,9 @@ except Exception:
     have = False
 PROD = ["receiver.html", "js/receiver.js", "css/receiver.css", "index.html", "js/app.js", "js/config.js", "js/data.js", "sw.js", "vercel.json", "receiver-ssdai.html", "js/receiver-ssdai.js", "css/receiver-ssdai.css"]
 if have:
-    base_sha = subprocess.run(["git", "merge-base", "HEAD", "origin/main"], cwd=ROOT, capture_output=True, text=True).stdout.strip() or "origin/main"
-    r = subprocess.run(["git", "diff", "--quiet", base_sha, "--"] + PROD, cwd=ROOT)
-    check("(f) production files, vercel.json and the SSDAI experiment are byte-identical to the origin/main fork point", r.returncode == 0)
-    r = subprocess.run(["git", "diff", "--name-only", base_sha, "--", "js/telemetry.js"], cwd=ROOT, capture_output=True, text=True)
+    r = subprocess.run(["git", "diff", "--quiet", "origin/main", "--"] + PROD, cwd=ROOT)
+    check("(f) production files, vercel.json and the SSDAI experiment are byte-identical to origin/main", r.returncode == 0)
+    r = subprocess.run(["git", "diff", "--name-only", "origin/main", "--", "js/telemetry.js"], cwd=ROOT, capture_output=True, text=True)
     check("(f) js/telemetry.js unchanged (the existing ssdai_experiment name is reused)", r.stdout.strip() == "")
 else:
     print("SKIP (f) git diff against origin/main (ref not available)")

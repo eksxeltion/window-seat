@@ -222,13 +222,25 @@ let camPlayer = null;
 let camReady = false;
 let camSeq = 0;
 
+function refreshReportedVid() {
+  if (!camPlayer) return;
+  const rv = quietly(() => camPlayer.getVideoData().video_id);
+  x.reportedVid = typeof rv === "string" ? rv : "";
+}
+
+/** This slot's own cam (not a leftover from the previous load). An empty id is only trusted on the first cam of a fresh player. */
+function isThisCam() {
+  if (x.reportedVid) return x.reportedVid === x.vid;
+  return !x.prevVid;
+}
+
 function recordState(st, via) {
   x.state = st;
   x.stateAt = Date.now();
   const ms = x.loadAt ? Date.now() - x.loadAt : 0;
   x.trace.push(`${st}@${ms}`);
   if (x.trace.length > 40) x.trace.shift();
-  if (st === YS.PLAYING && x.firstPlayingMs === null && (!x.reportedVid || x.reportedVid === x.vid)) {
+  if (st === YS.PLAYING && x.firstPlayingMs === null && isThisCam()) {
     x.firstPlayingMs = ms;
     camFirstPlaying();
   }
@@ -238,9 +250,8 @@ function recordState(st, via) {
 function readPlayer() {
   if (!camPlayer || !camReady) return;
   const now = Date.now();
-  const rv = quietly(() => camPlayer.getVideoData().video_id);
-  x.reportedVid = typeof rv === "string" ? rv : "";
-  const mine = !x.reportedVid || x.reportedVid === x.vid;
+  refreshReportedVid();
+  const mine = isThisCam();
   if (x.reportedVid && !mine && x.reportedVid !== x.prevVid && (x.state === YS.PLAYING || x.state === YS.BUFFERING)) x.otherSeen = true;
   const st = fin(quietly(() => camPlayer.getPlayerState()));
   if (st !== null && st !== x.state) recordState(st, "poll");
@@ -260,10 +271,12 @@ function readPlayer() {
   x.curTime = t;
 }
 
-/** Alive: PLAYING on this cam's own video and (if the API reports a time) a playhead that moved in the last 1.2s. */
+/** Alive: PLAYING on this cam's own video. If a playhead has ever been reported, it must have moved in the last 1.2s. */
 function camAlive(now, t) {
-  if (x.state !== YS.PLAYING) return false;
-  return t === null || (!!x.lastPlayAdvanceAt && now - x.lastPlayAdvanceAt <= ALIVE_FRESH_MS);
+  if (!isThisCam() || x.state !== YS.PLAYING) return false;
+  const seenTime = t !== null || x.curTime !== null || !!x.lastPlayAdvanceAt;
+  if (seenTime) return !!x.lastPlayAdvanceAt && now - x.lastPlayAdvanceAt <= ALIVE_FRESH_MS;
+  return true;
 }
 
 function update(reason) {
@@ -437,11 +450,25 @@ function fireMusic(sl, g) {
   const mu = sl.v.music;
   if (!mu || g !== slotGen || x.musicFired) return;
   x.musicFired = true;
+  cancelMusicFallback();
   if (mu.order === "camfirst") startMusic(mu, null, "slot_start");
   else if (mu.order === "pause") {
     castEvent("music resume");
-    quietly(() => musicPlayer.playVideo());
-    sl.musicResumed = !!musicPlayer;
+    sl.musicResumed = false;
+    quietly(() => musicPlayer && musicPlayer.playVideo());
+    const t0 = Date.now();
+    const tick = () => {
+      if (g !== slotGen) return;
+      const st = musicPlayer ? fin(quietly(() => musicPlayer.getPlayerState())) : null;
+      if (st === YS.PLAYING) {
+        sl.musicResumed = true;
+        musicResumedAt = Date.now();
+        musicState = st;
+        return;
+      }
+      if (Date.now() - t0 < 1500) later(tick, 50);
+    };
+    tick();
   }
 }
 function camFirstPlaying() {
@@ -449,6 +476,7 @@ function camFirstPlaying() {
   const mu = sl && sl.v.music;
   if (!mu || (mu.order !== "camfirst" && mu.order !== "pause")) return;
   const g = slotGen;
+  cancelMusicFallback(); // a real PLAYING on this cam replaces the 10s fallback, so a 9s play still gets the full delay
   later(() => fireMusic(sl, g), mu.delay);
 }
 
@@ -479,6 +507,7 @@ function createCam(v, videoId) {
       },
       onStateChange: (e) => {
         if (me !== camPlayer || !camReady) return;
+        refreshReportedVid();
         const st = fin(e && e.data);
         if (st !== null && st !== x.state) recordState(st, "event");
         update("state");
@@ -542,11 +571,22 @@ let ytDeadline = 0;
 let ytStarted = false;
 let slotTimers = [];
 let slotGen = 0;
+let musicFallbackTimer = 0;
+let musicResumedAt = 0;
 const later = (fn, ms) => slotTimers.push(setTimeout(fn, ms));
 const clearSlotTimers = () => {
   slotTimers.forEach(clearTimeout);
   slotTimers = [];
+  cancelMusicFallback();
 };
+function cancelMusicFallback() {
+  if (musicFallbackTimer) clearTimeout(musicFallbackTimer);
+  musicFallbackTimer = 0;
+}
+function armMusicFallback(sl, g) {
+  cancelMusicFallback();
+  musicFallbackTimer = setTimeout(() => fireMusic(sl, g), CAM_WAIT_MS);
+}
 
 function startRun() {
   if (cy.started || x.wrongApp) return;
@@ -563,6 +603,7 @@ function startSlot(i) {
   const first = i === 0 || SLOTS[i - 1].v.key !== sl.v.key;
   sl.fresh = first || sl.v.freshEach;
   sl.musicActive = !!mu;
+  musicResumedAt = 0;
   if (sl.fresh) destroyCam();
   if ((first && !mu) || (mu && mu.order === "camfirst")) destroyMusic(); // camfirst: a new music player every slot
   resetSlotState(sl);
@@ -591,21 +632,39 @@ function beginSlot(sl, g) {
   x.verdictKey = "";
   cy.endAt = x.loadAt + SLOT_MS;
   later(() => g === slotGen && endSlot(), SLOT_MS);
+  const startCam = () => {
+    if (g !== slotGen) return;
+    if (sl.fresh) createCam(sl.v, sl.v.freshEach ? sl.cam.id : "");
+    else {
+      loadVid();
+      armSlotTimers(sl.v, g); // a reused player is already ready
+    }
+    update("slot_start");
+  };
   const mu = sl.v.music;
   if (mu && (mu.order === "camfirst" || mu.order === "pause")) {
-    later(() => fireMusic(sl, g), CAM_WAIT_MS); // the cam never played: start or resume the music anyway
+    armMusicFallback(sl, g); // cancelled if this cam reaches PLAYING first
     if (mu.order === "pause") {
       castEvent("music pause (cam load)");
-      sl.musicPausedLoad = !!musicPlayer;
-      quietly(() => musicPlayer.pauseVideo());
+      sl.musicPausedLoad = false;
+      quietly(() => musicPlayer && musicPlayer.pauseVideo());
+      const t0 = Date.now();
+      const tick = () => {
+        if (g !== slotGen) return;
+        const st = musicPlayer ? fin(quietly(() => musicPlayer.getPlayerState())) : null;
+        if (st === YS.PAUSED || st === YS.CUED) {
+          sl.musicPausedLoad = true;
+          musicState = st;
+          return startCam();
+        }
+        if (Date.now() - t0 >= 800) return startCam(); // do not hold the cam forever if pause never reports
+        later(tick, 50);
+      };
+      tick();
+      return;
     }
   }
-  if (sl.fresh) createCam(sl.v, sl.v.freshEach ? sl.cam.id : "");
-  else {
-    loadVid();
-    armSlotTimers(sl.v, g); // a reused player is already ready
-  }
-  update("slot_start");
+  startCam();
 }
 
 /* The slot is over: record the final verdict (even after a stall or error: the full hold was kept so the strip could be
@@ -614,7 +673,8 @@ function endSlot() {
   update("slot_end");
   const sl = curSlot();
   const now = Date.now();
-  const camAliveEnd = camAlive(now, fin(quietly(() => camPlayer.getCurrentTime())));
+  refreshReportedVid();
+  const camAliveEnd = camAlive(now, fin(quietly(() => camPlayer && camPlayer.getCurrentTime())));
   x.lost = x.confirmed && now - x.lastAliveAt >= Math.min(LOST_MS, SLOT_MS / 2);
   const mu = sl.v.music;
   const mPl = musicPlayer;
@@ -661,7 +721,9 @@ function endSlot() {
     music_ms_basis: mu ? (mu.order === "camfirst" ? "slot_start" : "music_start") : undefined, // music_start (sustained music) or slot_start (camfirst)
     cam_state_end: x.state === null ? undefined : x.state,
     cam_alive_end: camAliveEnd,
-    lost_after_music: x.lost && !!mu && musicEverPlayed && musicFirstAt <= x.lastAliveAt + ALIVE_FRESH_MS,
+    lost_after_music: x.lost && !!mu && musicEverPlayed && (mu.order === "pause"
+      ? !!sl.musicResumed && musicResumedAt && x.lastAliveAt >= musicResumedAt
+      : musicFirstAt && musicFirstAt <= x.lastAliveAt + ALIVE_FRESH_MS),
     music_style: mu ? mu.style : undefined,
     music_mix: mu ? mu.mix : undefined,
     music_muted: mu ? (typeof mMuted === "boolean" ? mMuted : mu.muted) : undefined,
