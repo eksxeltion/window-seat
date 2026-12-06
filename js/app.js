@@ -262,6 +262,14 @@ function tvRotationCams(now = new Date()) {
     const failed = isCasting() ? failedIds() : new Set();
     const ok = (c) => !c.webOnly && !failed.has(c.id);
     let regular = chosen.filter(ok);
+    // Degraded, not deliberate: several regular cams were chosen and failures left one. Keep it and add healthy default
+    // regular cams, then any healthy regular cam, as the receiver does. A tier of one from the start stays.
+    if (regular.length === 1 && chosen.filter((c) => !c.webOnly).length > 1) {
+      const keep = regular[0];
+      const defs = CAMS.filter((c) => c !== keep && c.default && castable(c) && ok(c));
+      const more = defs.length ? defs : CAMS.filter((c) => c !== keep && castable(c) && ok(c));
+      regular = [keep, ...more];
+    }
     if (!regular.length) regular = CAMS.filter((c) => c.default && castable(c) && ok(c));
     if (!regular.length) regular = CAMS.filter((c) => castable(c) && ok(c));
     const live = (c) => castable(c) && !failed.has(c.id);

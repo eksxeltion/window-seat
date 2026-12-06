@@ -644,6 +644,14 @@ function pool() {
   if (!s.includeWebOnly) {
     const ok = (c) => !isWebOnlyCam(c) && !s.failed.has(c.id);
     let regular = chosen.filter(ok);
+    // Degraded, not deliberate: the chosen tier had several regular cams and failures left exactly one. Keep it and add the
+    // healthy default regular cams, then any healthy regular cam, so rotation still moves. A tier of one from the start stays.
+    if (regular.length === 1 && chosen.filter((c) => !isWebOnlyCam(c)).length > 1) {
+      const keep = regular[0];
+      const defs = CAMS.filter((c) => c !== keep && c.default && isCastable(c) && ok(c));
+      const more = defs.length ? defs : CAMS.filter((c) => c !== keep && isCastable(c) && ok(c));
+      regular = [keep, ...more];
+    }
     if (!regular.length) regular = CAMS.filter((c) => c.default && isCastable(c) && ok(c));
     if (!regular.length) regular = CAMS.filter((c) => isCastable(c) && ok(c));
     // No healthy regular cam anywhere: healthy web-only cams (checked, then default, then any) beat an empty pool.
