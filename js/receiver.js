@@ -879,15 +879,21 @@ function onCamError(e) {
         note("err5Retry", { camId, ms: sinceLoad() });
         setTimeout(() => {
           if (pending !== mine || mine.err5 !== 1) return;
-          mine.err5 = 2;
-          // The reload is a fresh attempt: it gets its own CAM_NO_MEDIA_MS no-media clock (the 60s cap still counts
-          // from the first load). mediaSeen stays: a stream that already showed media keeps the patient ceiling.
-          mine.mediaAt = Date.now();
-          mine.noMedia = false;
-          mine.t0 = undefined;
-          camMute();
-          quietly(() => camPlayer.loadVideoById(camId));
-          camMute();
+          // BL-27: a music player the fallback rebuilt while this cam was still pending goes first (fade out, destroy),
+          // so the reload never runs next to a live music player. err5 stays 1 meanwhile (the watchdog keeps waiting).
+          whenMusicGone(() => {
+            if (pending !== mine || mine.err5 !== 1) return;
+            mine.err5 = 2;
+            // The reload is a fresh attempt: it gets its own CAM_NO_MEDIA_MS no-media clock (the 60s cap still counts
+            // from the first load). mediaSeen stays: a stream that already showed media keeps the patient ceiling.
+            mine.mediaAt = Date.now();
+            mine.noMedia = false;
+            mine.t0 = undefined;
+            camMute();
+            musicArmFallback("retry");
+            quietly(() => camPlayer.loadVideoById(camId));
+            camMute();
+          });
         }, ERR5_RETRY_MS);
         return;
       }
@@ -1097,6 +1103,7 @@ function playMix(id) {
   mixStart = { mixId: id, userChoice: mixChoice };
   mixChoice = false;
   if (musicReady) {
+    if (musicPlan) musicPlan.pos = 0; // a retry of this player starts the new mix at its beginning, not the old offset
     cancelFadeIn();
     applyAudio();
     // Every mix starts at its beginning, never partway (a pick from the phone, shuffle, or the next in order).
@@ -1216,7 +1223,7 @@ function musicDestroy(hold = true) {
   musicOut = null;
   cancelFadeIn();
   clearTimeout(musicWatchTimer);
-  if (hold && musicHeld && musicHeld.valid) musicHeld.pos = readMusicPos(me);
+  if (hold && musicHeld && musicHeld.valid && !musicHeld.fixed) musicHeld.pos = readMusicPos(me);
   musicPlayer = null; // first: callbacks of the old player are ignored from here on (identity guard)
   musicReady = false;
   musicPlan = null;
@@ -1227,7 +1234,7 @@ function musicDestroy(hold = true) {
   note("musicDestroyed", { hold });
   for (const f of waiters) quietly(f);
   // Torn down for a load that was dropped meanwhile (pin): nothing else will bring the music back.
-  if (hold && !pending && !awaitingRetry) musicScheduleRebuild("cam_playing", MUSIC_SETTLE_MS);
+  if (hold && !pending) musicScheduleRebuild(awaitingRetry ? "fallback" : "cam_playing", awaitingRetry ? 500 : MUSIC_SETTLE_MS);
 }
 
 /** Start taking the music away for a cam load: ramp down when it is audible, destroy at once otherwise. */
@@ -1240,7 +1247,10 @@ function musicTeardownStart() {
   const vol = quietly(() => me.getVolume());
   const audible = musicReady && quietly(() => me.getPlayerState()) === YS.PLAYING && !s.paused && !s.muted && s.volume > 0 && Number.isFinite(vol) && vol > 0;
   cancelFadeIn();
-  musicHeld = { mixId: s.mixId, pos: 0, valid: true };
+  // A replacement that never played has no playhead worth reading: keep the position it was created with (a mix
+  // change since then already zeroed it).
+  const fixed = !!musicPlan && !musicPlan.played;
+  musicHeld = { mixId: s.mixId, pos: fixed ? musicPlan.pos : 0, valid: true, fixed };
   musicReady = false; // the gap starts now: commands only update s, the rebuilt player applies them
   musicPlan = null;
   if (!audible) return musicDestroy(true);
@@ -1309,6 +1319,10 @@ function musicRebuild(reason) {
   startLostWatch();
 }
 
+/** The player is fading out for a cam load and the phone has picked another mix since: its callbacks (a late ENDED or
+ *  PLAYING) are about the old selection and must not advance or consume the new one. */
+const outgoingChanged = () => !!musicOut && !!musicHeld && musicHeld.mixId !== s.mixId;
+
 function createMusicPlayer(plan) {
   ensureMusicHost();
   let me = null;
@@ -1328,7 +1342,7 @@ function createMusicPlayer(plan) {
           onMusicReady(plan);
         },
         onStateChange: (e) => {
-          if (!mine()) return; // a destroyed or replaced player never touches the state
+          if (!mine() || outgoingChanged()) return; // a destroyed or replaced player never touches the state
           if (e.data === YS.PLAYING) {
             plan.played = true;
             if (plan.fadeIn) {
@@ -1339,7 +1353,7 @@ function createMusicPlayer(plan) {
           onMusicState(e);
         },
         onError: (e) => {
-          if (!mine()) return;
+          if (!mine() || outgoingChanged()) return;
           plan.errored = true;
           onMusicError(e);
         },
@@ -1377,7 +1391,7 @@ function onMusicReady(plan) {
 /** The fresh player did not reach PLAYING: destroy it and retry once, then continue without music for this cam. */
 function musicAttemptCheck(plan, me) {
   if (me && musicPlayer !== me) return;
-  if (me && (plan.played || plan.errored || s.paused)) return; // working, handled by the error logic, or cued on purpose
+  if (me && (plan.played || plan.errored || (s.paused && musicReady))) return; // working, handled by the error logic, or cued on purpose
   musicDestroy(false);
   const cam = camCycle;
   if (plan.attempt < 2 && window.YT && window.YT.Player) {

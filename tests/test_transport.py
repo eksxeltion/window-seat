@@ -394,7 +394,9 @@ with sync_playwright() as p:
     send({"type": "next"})
     check("tv: next while paused changes the cam", wait_until(rx, f"()=>__receiver.state.camId!=={json.dumps(cam0)}"))
     rx.wait_for_timeout(300)
-    check("tv: new cam stays paused, pill still up", ystate(rx, "cam") == 2 and ystate(rx, "music") == 2 and pill() and st()["paused"] is True)
+    # BL-27: the music player is torn down for the cam load and rebuilt after the cam is up (paused: only cued).
+    wait_until(rx, "()=>!!__yt.music() && (__yt.music().state===2 || __yt.music().state===5)", 16000)
+    check("tv: new cam stays paused, pill still up", ystate(rx, "cam") == 2 and ystate(rx, "music") in (2, 5) and pill() and st()["paused"] is True)
     cam1 = st()["camId"]
     send({"type": "prev"})
     check("tv: prev while paused changes the cam", wait_until(rx, f"()=>__receiver.state.camId!=={json.dumps(cam1)}"))
@@ -407,7 +409,9 @@ with sync_playwright() as p:
     check("tv: resume hides the Paused pill", not pill() and st()["paused"] is False)
     check(f"tv: resume seeks the cam to the live edge then plays ({after})", "seekTo" in after and "playVideo" in after and after.index("seekTo") < after.index("playVideo"))
     check("tv: cam playing after resume", ystate(rx, "cam") == 1)
-    check("tv: music resumed without reloading the mix", ystate(rx, "music") == 1 and calls(rx, "music").count("loadVideoById") == n_mload)
+    # BL-27: the last prev swap tore the music down; the rebuild after the cam is up resumes the same mix, playing.
+    wait_until(rx, "()=>!!__yt.music() && __yt.music().state===1", 16000)
+    check("tv: music resumed on the same mix", ystate(rx, "music") == 1 and rx.evaluate("()=>__yt.music().vid===__receiver.state.mixId"))
     check("tv: cam muted after resume", rx.evaluate("()=>__receiver.cam().muted===true && __receiver.cam().vol===0"))
 
     # A repeated resume (Cast retry after a lost ack) is a no-op: no mix reload, no second seek.
@@ -493,7 +497,9 @@ with sync_playwright() as p:
             rx.wait_for_timeout(1500)
             check(f"tv pin mid-swap ({tag}): the cam at the tap stays current", st()["camId"] == r["cam"])
             check(f"tv pin mid-swap ({tag}): the player shows that cam, playing, no blackout", rx.evaluate("()=>__yt.cam().vid") == r["cam"] and ystate(rx, "cam") == 1 and not rx.evaluate("()=>document.querySelector('#blackout').classList.contains('on')"))
-            check(f"tv pin mid-swap ({tag}): pinned, music keeps playing", st()["pinned"] is True and st()["paused"] is False and ystate(rx, "music") == 1)
+            # BL-27: pin during a rotation fade can land after the music is torn down; it is rebuilt after the settle.
+            music_ok = wait_until(rx, "()=>!!__yt.music() && __yt.music().state===1", 16000)
+            check(f"tv pin mid-swap ({tag}): pinned, music keeps playing", st()["pinned"] is True and st()["paused"] is False and music_ok)
             if not after_load:
                 check("tv pin mid-swap (during the fade): no cam load call (playback not restarted)", rx.evaluate(CAM_LOADS) == r["loads"])
         send({"type": "pin", "value": False})

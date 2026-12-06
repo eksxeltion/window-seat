@@ -297,6 +297,18 @@ with sync_playwright() as p:
     nl = calls(s, "music", "loadVideoById", news(s, "music")[0]["i"])
     check("6: ... with startSeconds 0", nl and nl[0]["a"] == [{"videoId": nxt, "startSeconds": 0}], nl and nl[0]["a"])
     pg.wait_for_timeout(3000)
+    # a phone pick during the fade-out wins over a late ENDED of the fading player
+    cur = state(pg)["mixId"]
+    pick = [x for x in others if x != cur][-1]
+    n_music = len(news(seq(pg), "music"))
+    send(pg, {"type": "next"})
+    wait_until(pg, "()=>window.__seq.filter(e=>e.k==='call'&&e.kind==='music'&&e.n==='setVolume').length>0 && !!__yt.music()", 3000)
+    send(pg, {"type": "mix", "id": pick})
+    pg.evaluate("()=>{const m=__yt.music(); if (m) m._set(0)}")  # a late ENDED from the old selection
+    pg.wait_for_timeout(300)
+    check("6: a late ENDED of the fading player does not override the phone's mix pick", state(pg)["mixId"] == pick, state(pg)["mixId"])
+    check("6: the pick plays after the handoff", wait_until(pg, "(a)=>__yt.players.filter(p=>p.kind==='music').length>a[0] && __yt.music() && __yt.music().vid===a[1] && __yt.music().state===1", 16000, [n_music, pick]))
+    pg.wait_for_timeout(3000)
     drain(pg)
 
     next_page()
@@ -408,6 +420,16 @@ with sync_playwright() as p:
     check("7: the stalled cam was still pending (never PLAYING)", state(pg)["camId"] != target)
     drain(pg)
     check("7: music_rebuild reason fallback", evs("music_rebuild")[-1]["reason"] == "fallback" and evs("music_rebuild")[-1]["cam_ms"] is None, evs("music_rebuild")[-1])
+    # a late error 5 on the still pending cam: the reload waits for the music (fade out, destroy) and never runs beside it
+    wait_music_playing(pg, 8000)
+    m = mark(pg)
+    pg.evaluate("()=>__yt.cam().opts.events.onError({data:5})")
+    ok = wait_until(pg, "(t)=>window.__seq.filter(e=>e.k==='call'&&e.kind==='cam'&&e.n==='loadVideoById'&&e.a[0]===t).length>=2", 9000, target)
+    check("7: the error 5 reload of the pending cam is issued", ok)
+    s = seq(pg)[m:]
+    reload_ = calls(s, "cam", "loadVideoById")
+    mdest = calls(s, "music", "destroy")
+    check("7: the music was destroyed BEFORE the error 5 reload (no live music player at the reload)", reload_ and mdest and mdest[0]["t"] <= reload_[0]["t"], [len(reload_), len(mdest)])
     # a skip chain: the stalled cam is failed (error), the next one stalls too, one shared 10s deadline
     pg.evaluate("()=>{window.__stall=[]; window.__stallAll=true}")
     send(pg, {"type": "next"})
@@ -427,7 +449,23 @@ with sync_playwright() as p:
     pg.wait_for_timeout(3000)
     drain(pg)
 
-    # ---- 8. retry once, then give up without blocking the cam
+    # ---- 8. a newer cam load before the fresh player ever played keeps the saved position
+    next_page()
+    pg.evaluate("()=>{__yt.music().time=77.7}")
+    pg.evaluate("()=>{window.__musicStall=true}")
+    n_music = len(news(seq(pg), "music"))
+    send(pg, {"type": "next"})
+    check("8: a first attempt is created (it never plays)", wait_until(pg, "(n)=>__yt.players.filter(p=>p.kind==='music').length>n && !!__yt.music()", 16000, n_music))
+    pg.wait_for_timeout(300)
+    send(pg, {"type": "next"})  # a newer cam load while that player never played
+    pg.evaluate("()=>{window.__musicStall=false}")
+    check("8: the next player is created", wait_until(pg, "(n)=>__yt.players.filter(p=>p.kind==='music').length>n+1 && !!__yt.music()", 16000, n_music))
+    check("8: the rebuilt player loads its mix", wait_until(pg, "()=>__yt.music().calls.some(c=>c[0]==='loadVideoById')", 3000))
+    ld = pg.evaluate("()=>__yt.music().calls.filter(c=>c[0]==='loadVideoById').map(c=>c[1].startSeconds)")
+    check("8: ... at 77 (the saved position survives the unplayed attempt), not 0", ld and ld[0] == 77, ld)
+    wait_music_playing(pg, 8000)
+    pg.wait_for_timeout(3000)
+    # ---- 8b. retry once, then give up without blocking the cam
     pg.evaluate("()=>{window.__musicStall=true}")
     m = mark(pg)
     n_music = len(news(seq(pg), "music"))
@@ -461,9 +499,12 @@ with sync_playwright() as p:
     SUPER = {"app", "build", "surface", "device_class", "cast_state", "environment", "test", "$geoip_disable", "locale_region"}  # added to every event
     allowed = {"reason", "gap_ms", "resumed_s", "mix_id", "cam_id", "cam_ms", "mode"}
     check("9: music_rebuild carries only the allowed fields", all(allowed <= set(e) and not (set(e) - allowed - SUPER) for e in rebuilds), rebuilds[:1])
+    import re
+    ENUMS = {"cast", "start", "cam_playing", "fallback", "retry"}
     def clean(e):
-        return all(v is None or isinstance(v, (int, float, bool)) or (isinstance(v, str) and len(v) <= 40) for v in e.values())
-    check("9: no free text (every value is an enum, id or number)", all(clean(e) for e in rebuilds + evs("cam_lost_after_music") + evs("music_rebuild_failed")))
+        own = {k: v for k, v in e.items() if k in allowed | {"attempts", "ms_after_rebuild"}}
+        return all(v is None or isinstance(v, (int, float, bool)) or (isinstance(v, str) and (v in ENUMS or re.fullmatch(r"[A-Za-z0-9_-]{11}", v))) for v in own.values())
+    check("9: no free text (every own value is an enum, an 11 character video id or a number)", all(clean(e) for e in rebuilds + evs("cam_lost_after_music") + evs("music_rebuild_failed")))
     check("9: reasons are only the documented enum", set(reasons) <= {"cam_playing", "fallback", "start", "retry"}, reasons)
     r2 = [e for e in rebuilds if e["reason"] == "cam_playing" and e["resumed_s"] == 123]
     check("9: a rebuild reported the resumed position (123 s)", bool(r2))
@@ -472,7 +513,7 @@ with sync_playwright() as p:
     check("9: never two cam_playing/start rebuilds in a row for one cam load", all(a != b for a, b in zip(cam_ids, cam_ids[1:])), cam_ids)
     started = evs("mix_started")
     check("9: mix_started fires per mix selection, not per rebuild (fewer than the rebuilds)", len(started) < len(rebuilds), [len(started), len(rebuilds)])
-    check("9: mix_started: one per page start (3), one per phone mix choice and ENDED next (2): 5", len(started) == 5, [e["mix_id"] for e in started])
+    check("9: mix_started: one per page start (4), one per phone mix pick (2) and ENDED next (1): 7, never one per rebuild", len(started) == 7, [e["mix_id"] for e in started])
     check("9: no page errors, nothing left the page", not errs and not telemetry_guard.hits, errs[:2])
     telemetry_guard.assert_no_leaks()
     b.close()
