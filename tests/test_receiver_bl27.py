@@ -53,6 +53,10 @@ PATCH = """
     if (this.state === 1 && this._playAt) return this.time + (Date.now() - this._playAt) / 1000;
     return cur.apply(this, arguments);
   };
+  const rec = P._rec, setter = P._set;
+  window.__ord = [];
+  P._rec = function (name) { window.__ord.push([Date.now(), this.kind + ':' + name]); return rec.apply(this, arguments); };
+  P._set = function (st) { window.__ord.push([Date.now(), this.kind + ':state' + st]); return setter.apply(this, arguments); };
   P.setPlaybackQuality = function () { this._rec('setPlaybackQuality', arguments); };
   P.getPlaybackQuality = function () { return 'hd720'; };
   P.getAvailableQualityLevels = function () { return ['hd1080', 'hd720', 'large']; };
@@ -95,7 +99,10 @@ DONE = "()=>__bl27Debug.run.done"
 PLAYERS = """()=>__yt.players.map(p=>({kind:p.kind, host:p.opts.host, origin:p.opts.playerVars.origin||null, vars:p.opts.playerVars,
     videoId:p.opts.videoId||null, destroyed:p.destroyed, w:p.opts.width, h:p.opts.height,
     loads:p.calls.filter(c=>c[0]==='loadVideoById').map(c=>c[1]), plays:p.calls.filter(c=>c[0]==='playVideo').length,
-    quality:p.calls.filter(c=>c[0]==='setPlaybackQuality').map(c=>c[1])}))"""
+    quality:p.calls.filter(c=>c[0]==='setPlaybackQuality').map(c=>c[1]), calls:p.calls.map(c=>c.slice(0,2)), muted:p.muted}))"""
+ORD = "(label)=>__ord.filter(o=>o[1]===label).map(o=>o[0])"
+SET2 = ["N", "P", "H", "F", "Z", "U", "T"]
+CAMS2 = [MORI, BAY, SKY, HOK]
 
 
 def msg(pg, cmd, sender="sender-1"):
@@ -114,7 +121,13 @@ def no_overlap(pg):
         return a.width>=400 && a.height>=225 && b.width>0 && apart(a,b) && apart(m,b) && apart(a,m)}""")
 
 
+def page2(q, init=None, viewport=None):
+    return page("set=2&" + q, init, viewport)
+
+
 def page(q, init=None, viewport=None):
+    if "set=" not in q:
+        q = "set=1&" + q  # the round-1 checks below run the round-1 set
     pg = TEST.new_page(viewport=viewport or {"width": 1920, "height": 1080})
     route(pg)
     if init:
@@ -283,11 +296,184 @@ with sync_playwright() as p:
     check("(d) E: the nudge is the only start (one player, no reload)", len(pg.evaluate(PLAYERS)) == 1 and pl["loads"] == [])
     pg.close()
 
+    # ------------------------------------------------------------ (g) ROUND 2 (default set 2): N P H F Z U T x 4 cams
+    ORD = "(label)=>__ord.filter(o=>o[1]===label).map(o=>o[0])"
+    ORIGIN = base.split("/receiver")[0].rstrip("/")
+    MUSIC_VARS = {"autoplay": 1, "controls": 0, "disablekb": 1, "fs": 0, "iv_load_policy": 3, "modestbranding": 1, "rel": 0, "playsinline": 1}
+    NCT, SHORT = "nCtOCLv6eFY", "wJ0qLG0tEuc"
+    pg = TEST.new_page()
+    route(pg)
+    pg.goto(base + "/receiver-bl27.html?debug=1&variant=N")
+    check("(g) default is set 2 (4 cams, default slotMs 18000)", pg.evaluate("()=>__bl27Debug.run.set") == 2 and pg.evaluate("()=>__bl27Debug.slotMs") == 18000
+          and pg.evaluate("()=>__bl27Debug.run.slots") == [f"N:{i}" for i in CAMS2])
+    pg.close()
+    pg = TEST.new_page()
+    route(pg)
+    pg.goto(base + "/receiver-bl27.html?debug=1&set=1&variant=B")
+    check("(g) ?set=1 gives round 1 (B x 5 cams, slotMs 30000)", pg.evaluate("()=>__bl27Debug.run.set") == 1 and pg.evaluate("()=>__bl27Debug.slotMs") == 30000
+          and pg.evaluate("()=>__bl27Debug.run.slots") == [f"B:{i}" for i in IDS])
+    pg.close()
+    pg = page2("variant=N&vid=lmec_rcEIL4&slotMs=900")
+    check("(g) ?vid=lmec_rcEIL4 (round-1 cam) still allowed in set 2", wait_until(pg, DONE, 8000) and pg.evaluate("()=>__bl27Debug.run.slots") == ["N:lmec_rcEIL4"])
+    pg.close()
+
+    # per variant: music config (host, origin, size, vars, mix, audio, style css) and music-first settling
+    EXPECT = {"P": (SHORT, "prodhidden", 356), "H": (NCT, "prodhidden", 356), "Z": (NCT, "prodhidden", 356), "U": (NCT, "prodhidden", 356), "T": (NCT, "offscreen", 200)}
+    for key, (mix, style, w) in EXPECT.items():
+        pg = page2(f"variant={key}&vid={MORI}&slotMs=6000")
+        check(f"(g) {key}: music player first, cam after", wait_until(pg, "()=>window.__yt && __yt.players.some(p=>p.kind==='music')", 6000) and pg.evaluate("()=>__yt.players.map(p=>p.kind)") == ["music"])
+        wait_until(pg, "()=>__yt.music() && __yt.music().state===1", 4000)
+        pg.wait_for_timeout(1500)
+        check(f"(g) {key}: 1.5s after the music is PLAYING the cam is not created yet (3s settle)", pg.evaluate("()=>__yt.players.map(p=>p.kind)") == ["music"])
+        check(f"(g) {key}: cam created about 3s after music PLAYING", wait_until(pg, "()=>__yt.players.some(p=>p.kind==='cam')", 3500))
+        wait_until(pg, "()=>__yt.cam().calls.some(c=>c[0]==='loadVideoById')", 2000)
+        d = pg.evaluate(ORD, "cam:loadVideoById")[0] - pg.evaluate(ORD, "music:state1")[0]
+        check(f"(g) {key}: cam loadVideoById {d} ms after music PLAYING (>= 2800)", d >= 2800)
+        pl = pg.evaluate(PLAYERS)
+        m, c = pl[0], pl[1]
+        check(f"(g) {key}: music host youtube-nocookie, origin = page origin, production music vars, {w}x200",
+              m["host"] == "https://www.youtube-nocookie.com" and m["origin"] == ORIGIN and {k: v for k, v in m["vars"].items() if k != "origin"} == MUSIC_VARS and m["w"] == w and m["h"] == 200)
+        check(f"(g) {key}: music mix {mix} via loadVideoById after onReady", [l.get("videoId") for l in m["loads"]] == [mix] and m["videoId"] is None)
+        audio = [x for x in m["calls"] if x[0] in ("setVolume", "mute", "unMute")]
+        if key == "U":
+            check("(g) U: setVolume(0) then mute(), never unMute; the music is muted", audio == [["setVolume", 0], ["mute"]] and m["muted"] is True)
+        else:
+            check(f"(g) {key}: audio like production: setVolume(60) then unMute()", audio == [["setVolume", 60], ["unMute"]] and m["muted"] is False)
+        check(f"(g) {key}: cam is round-1 A (youtube.com, no origin, production vars, loadVideoById)", c["host"] == "https://www.youtube.com" and c["origin"] is None and c["vars"] == CAM_VARS and c["loads"] == [MORI])
+        css = pg.evaluate("()=>{const e=document.querySelector('#music'), s=getComputedStyle(e), r=e.getBoundingClientRect(); return {cls:e.className, pos:s.position, left:r.left, top:r.top, z:s.zIndex, op:s.opacity, pe:s.pointerEvents, w:r.width, h:r.height}}")
+        if style == "prodhidden":
+            check(f"(g) {key}: prodhidden = production #music css (fixed, 0,0, z 0, 356x200, opacity 0, no pointer events)",
+                  css["cls"] == "m-prodhidden" and css["pos"] == "fixed" and css["left"] == 0 and css["top"] == 0 and css["z"] == "0" and css["op"] == "0" and css["pe"] == "none" and css["w"] == 356 and css["h"] == 200)
+        else:
+            check("(g) T: offscreen style: fixed, 200x200 at left -400px", css["cls"] == "m-offscreen" and css["pos"] == "fixed" and css["left"] == -400 and css["w"] == 200 and css["h"] == 200)
+            check("(g) T: setPlaybackQuality('tiny') once after the music PLAYING", m["quality"] == ["tiny"] and pg.evaluate(ORD, "music:setPlaybackQuality")[0] >= pg.evaluate(ORD, "music:state1")[0])
+        pg.wait_for_timeout(300)
+        s = pg.evaluate(STRIP)
+        check(f"(g) {key}: strip music line", bool(re.search(rf"music: state [0-9] \| PLAYING at \d\.\d s \| mix {mix[:6]} \| style {style}", s)))
+        lay = pg.evaluate("""()=>{const a=document.querySelector('#cam').getBoundingClientRect(), b=document.querySelector('#bl-strip').getBoundingClientRect();
+            return a.width>=400 && a.height>=225 && (a.right<=b.left||b.right<=a.left)}""")
+        check(f"(g) {key}: cam >= 400x225 and clear of the strip; strip font >= 18px", lay and pg.evaluate("()=>parseFloat(getComputedStyle(document.querySelector('#bl-lines')).fontSize)") >= 18)
+        if key == "P":
+            check("(g) P: cam sits above the hidden music box (cam z-index higher, covers it)", pg.evaluate("()=>{const a=getComputedStyle(document.querySelector('#cam')).zIndex; const r=document.querySelector('#cam').getBoundingClientRect(); return +a>0 && r.left<=0 && r.top<=0 && r.right>=356 && r.bottom>=200}"))
+        pg.close()
+    pg = page2(f"variant=N&vid={MORI}&slotMs=3000")
+    wait_until(pg, "()=>window.__yt && __yt.cam()", 4000)
+    pg.wait_for_timeout(800)
+    check("(g) N: no music player, strip says 'music: off'", pg.evaluate("()=>__yt.players.every(p=>p.kind==='cam')") and "music: off" in pg.evaluate(STRIP))
+    pg.close()
+
+    # F: cam first, music 2s after the cam first PLAYING; a new music player per slot
+    pg = page2(f"variant=F&vid={MORI}&slotMs=7000")
+    wait_until(pg, "()=>__yt.cam() && __yt.cam().state===1", 3000)
+    pg.wait_for_timeout(1000)
+    check("(g) F: no music player until the cam has been PLAYING for 2s", pg.evaluate("()=>__yt.players.map(p=>p.kind)") == ["cam"])
+    check("(g) F: music created after the cam", wait_until(pg, "()=>__yt.players.some(p=>p.kind==='music')", 3000) and pg.evaluate("()=>__yt.players.map(p=>p.kind)") == ["cam", "music"])
+    wait_until(pg, "()=>__yt.music().calls.some(c=>c[0]==='loadVideoById')", 2000)
+    d = pg.evaluate(ORD, "music:loadVideoById")[0] - pg.evaluate(ORD, "cam:state1")[0]
+    check(f"(g) F: music starts {d} ms after the cam's first PLAYING (2000 +- 600)", 1500 <= d <= 2700)
+    m = pg.evaluate(PLAYERS)[1]
+    check("(g) F: music is prodhidden, nocookie+origin, mix nCtOCLv6eFY, setVolume(60) then unMute", m["host"] == "https://www.youtube-nocookie.com" and m["origin"] == ORIGIN and [l.get("videoId") for l in m["loads"]] == [NCT]
+          and [x for x in m["calls"] if x[0] in ("setVolume", "unMute")] == [["setVolume", 60], ["unMute"]] and pg.evaluate("()=>document.querySelector('#music').className") == "m-prodhidden")
+    check("(g) F: slot done", wait_until(pg, DONE, 8000))
+    t = [e for e in pg.evaluate("()=>__bl27Debug.telemetry") if e["phase"] == "slot"][0]
+    check("(g) F telemetry: music basis slot_start, music_first_playing_ms ~2s+, cam still alive at slot end, not lost",
+          t["music_ms_basis"] == "slot_start" and 1900 <= t["music_first_playing_ms"] <= 3500 and t["cam_alive_end"] is True and t["lost_after_music"] is False and t["verdict"] == "PLAYING" and t["music_state_end"] == 1)
+    pg.close()
+    pg = page2("variant=F&slotMs=4000")
+    wait_until(pg, "()=>__yt.players.filter(p=>p.kind==='music').length>=1", 4000)
+    wait_until(pg, "()=>__bl27Debug.run.i===1", 5000)
+    pg.wait_for_timeout(400)
+    kinds = pg.evaluate("()=>__yt.players.map(p=>p.kind+(p.destroyed?'x':''))")
+    check("(g) F: the music is torn down at the next slot start and not recreated until the cam plays again", kinds.count("musicx") == 1 and kinds.count("music") == 0)
+    check("(g) F: a new music player per slot (slot 2 gets its own)", wait_until(pg, "()=>__yt.players.filter(p=>p.kind==='music').length>=2", 4000))
+    pg.close()
+    pg = page2(f"variant=F&vid={MORI}&slotMs=12500", init=f"window.__stallVids=['{MORI}'];")
+    pg.wait_for_timeout(8500)
+    check("(g) F: a cam that never plays: still no music at 8.5s", all(p == "cam" for p in pg.evaluate("()=>__yt.players.map(p=>p.kind)")))
+    check("(g) F: ...music starts at the 10s fallback", wait_until(pg, "()=>__yt.players.some(p=>p.kind==='music')", 3500))
+    wait_until(pg, "()=>__yt.music().calls.some(c=>c[0]==='loadVideoById')", 2000)
+    d = pg.evaluate(ORD, "music:loadVideoById")[0] - pg.evaluate(ORD, "cam:loadVideoById")[0]
+    check(f"(g) F: fallback start {d} ms after the cam load (10000 +- 700)", 9300 <= d <= 10700)
+    pg.close()
+
+    # Z: music paused at slot start, cam loads, music resumed 1.5s after the cam first PLAYING
+    pg = page2(f"variant=Z&vid={MORI}&slotMs=7000")
+    check("(g) Z: slot done", wait_until(pg, DONE, 16000))
+    o = pg.evaluate("()=>__ord.map(o=>o[1])")
+    i_pause, i_cam, i_play = o.index("music:pauseVideo"), o.index("cam:loadVideoById"), o.index("music:playVideo")
+    check("(g) Z: order music playing -> music pauseVideo -> cam loadVideoById -> cam PLAYING -> music playVideo", o.index("music:state1") < i_pause < i_cam < o.index("cam:state1") < i_play)
+    d = pg.evaluate(ORD, "music:playVideo")[0] - pg.evaluate(ORD, "cam:state1")[0]
+    check(f"(g) Z: resume {d} ms after the cam's first PLAYING (1500 +- 500)", 1000 <= d <= 2100)
+    t = [e for e in pg.evaluate("()=>__bl27Debug.telemetry") if e["phase"] == "slot"][0]
+    check("(g) Z telemetry: music_paused_during_load true, music_resumed true, music_state_end 1, music_mix, style", t["music_paused_during_load"] is True and t["music_resumed"] is True and t["music_state_end"] == 1 and t["music_mix"] == NCT and t["music_style"] == "prodhidden" and t["music_ms_basis"] == "music_start")
+    pg.close()
+    pg = page2(f"variant=Z&vid={MORI}&slotMs=12500", init=f"window.__stallVids=['{MORI}'];")
+    pg.wait_for_timeout(9000)
+    check("(g) Z: a cam that never plays: music still paused at 9s", pg.evaluate("()=>__yt.music().state") == 2 and not pg.evaluate("()=>__yt.music().calls.some(c=>c[0]==='playVideo')"))
+    check("(g) Z: ...resumed at the 10s fallback (10s after the slot starts, which is 3s after the music)", wait_until(pg, "()=>__yt.music().calls.some(c=>c[0]==='playVideo')", 6000))
+    pg.close()
+
+    # LOST: played, then not alive for the last part of the slot; PLAYING control; telemetry fields on P and U
+    pg = page2(f"variant=N&vid={MORI}&slotMs=6000")
+    wait_until(pg, "()=>__bl27Debug.verdictKey==='playing'", 4000)
+    pg.wait_for_timeout(600)
+    pg.evaluate("()=>__yt.cam()._set(2)")
+    check("(g) LOST: the run finishes", wait_until(pg, DONE, 10000))
+    rows = pg.evaluate("()=>Array.from(document.querySelectorAll('#bl-summary tbody tr')).map(r=>Array.from(r.cells).map(c=>c.textContent))")
+    check("(g) LOST: grid cell L<first-PLAYING s>, tally L1", len(rows) == 1 and re.fullmatch(r"L\d\.\ds", rows[0][1]) is not None and rows[0][2] == "L1")
+    t = [e for e in pg.evaluate("()=>__bl27Debug.telemetry") if e["phase"] == "slot"][0]
+    check("(g) LOST telemetry: verdict LOST, cam_state_end 2, cam_alive_end false, no music so lost_after_music false", t["verdict"] == "LOST" and t["cam_state_end"] == 2 and t["cam_alive_end"] is False and t["lost_after_music"] is False)
+    check("(g) summary legend line names L", "L <s> = played, then lost" in pg.evaluate("()=>document.querySelector('#bl-legend').textContent") and pg.evaluate("()=>document.querySelector('#bl-summary td.c-l')") is not None)
+    pg.close()
+    pg = page2(f"variant=F&vid={MORI}&slotMs=8000")
+    wait_until(pg, "()=>__yt.music() && __yt.music().state===1", 6000)
+    pg.wait_for_timeout(300)
+    pg.evaluate("()=>__yt.cam()._set(2)")  # the cam dies after the music joined
+    wait_until(pg, DONE, 10000)
+    t = [e for e in pg.evaluate("()=>__bl27Debug.telemetry") if e["phase"] == "slot"][0]
+    check("(g) F: cam dies after the music joins -> LOST and lost_after_music true", t["verdict"] == "LOST" and t["lost_after_music"] is True and t["cam_alive_end"] is False and t["music_state_end"] == 1)
+    pg.close()
+    pg = page2(f"variant=P&vid={MORI}&slotMs=2500")
+    wait_until(pg, DONE, 12000)
+    t = [e for e in pg.evaluate("()=>__bl27Debug.telemetry") if e["phase"] == "slot"][0]
+    check("(g) P telemetry: PLAYING, cam alive, music state 1, short mix, prodhidden, unmuted, not paused, no text fields",
+          t["verdict"] == "PLAYING" and t["cam_alive_end"] is True and t["cam_state_end"] == 1 and t["music_state_end"] == 1 and t["music_mix"] == SHORT and t["music_style"] == "prodhidden"
+          and t["music_muted"] is False and t["music_paused_during_load"] is False and t["lost_after_music"] is False and t["exp"] == "bl27" and t["set"] == 2 and t["music_active"] is True
+          and isinstance(t["music_first_playing_ms"], int) and not any("title" in k for k in t))
+    pg.close()
+    pg = page2(f"variant=U&vid={MORI}&slotMs=2500")
+    wait_until(pg, DONE, 12000)
+    t = [e for e in pg.evaluate("()=>__bl27Debug.telemetry") if e["phase"] == "slot"][0]
+    check("(g) U telemetry: music_muted true, mix nCtOCLv6eFY", t["music_muted"] is True and t["music_mix"] == NCT)
+    pg.close()
+
+    # full set-2 run: order, counts, grid
+    pg = page2("slotMs=1500", init=f"window.__stallVids=['{BAY}'];")
+    check("(g) the full set-2 run (7 variants x 4 cams, slotMs=1500) finishes", wait_until(pg, DONE, 150000))
+    run = pg.evaluate("()=>__bl27Debug.run")
+    check("(g) slot order N P H F Z U T, each with Mori, Bay Bridge, SF Skyline, Hokkaido; 28 results", run["slots"] == [f"{v}:{i}" for v in "NPHFZUT" for i in CAMS2] and len(run["results"]) == 28 and run["set"] == 2)
+    rows = pg.evaluate("()=>Array.from(document.querySelectorAll('#bl-summary tbody tr')).map(r=>Array.from(r.cells).map(c=>c.textContent))")
+    print("grid2:", json.dumps(rows))
+    check("(g) grid: 7 rows N P H F Z U T, label + 4 cams + tally", len(rows) == 7 and all(len(r) == 6 for r in rows) and [r[0][0] for r in rows] == list("NPHFZUT"))
+    check("(g) grid cells: Mori P, Bay S (stalled), Skyline P, Hokkaido P, tally P3 S1 in every row",
+          all(re.fullmatch(r"P \d\.\ds", r[1]) and r[2] == "S" and re.fullmatch(r"P \d\.\ds", r[3]) and re.fullmatch(r"P \d\.\ds", r[4]) and r[5] == "P3 S1" for r in rows))
+    check("(g) grid header names the 4 cams; build stamp r2 and set 2 shown", all(i in " ".join(pg.evaluate("()=>Array.from(document.querySelectorAll('#bl-summary thead th')).map(c=>c.textContent)")) for i in CAMS2)
+          and "2026-12-05.bl27r2" in pg.evaluate("()=>__bl27Debug.summary") and "set 2" in pg.evaluate("()=>__bl27Debug.summary"))
+    pl = pg.evaluate(PLAYERS)
+    cams = [q for q in pl if q["kind"] == "cam"]
+    check("(g) a fresh cam player per variant (7), one alive at the end", len(cams) == 7 and [q["destroyed"] for q in cams] == [True] * 6 + [False])
+    check("(g) each variant's cam player loaded the 4 cams in order (reuse inside a variant)", all(q["loads"] == CAMS2 for q in cams))
+    tel = pg.evaluate("()=>__bl27Debug.telemetry")
+    sm = [e for e in tel if e["phase"] == "summary"]
+    check("(g) telemetry: 28 slot events, one summary with set 2 and cells", len([e for e in tel if e["phase"] == "slot"]) == 28 and len(sm) == 1 and sm[0]["set"] == 2 and sm[0]["variants"] == "NPHFZUT")
+    check("(g) no page errors", not [l for l in logs if "PAGEERROR" in l])
+    pg.close()
+
     # ------------------------------------------------------------ (e) CAF
     pg = TEST.new_page(viewport={"width": 1920, "height": 1080})
     route(pg, caf=True)
     pg.add_init_script("window.__cafAppId = 'CEB296EE';")
-    pg.goto(base + f"/receiver-bl27.html?strip=1&pauseWarnMs=600000&pauseEndMs=1200000&variant=A&vid={MORI}&slotMs=20000")
+    pg.goto(base + f"/receiver-bl27.html?strip=1&set=1&pauseWarnMs=600000&pauseEndMs=1200000&variant=A&vid={MORI}&slotMs=20000")
     check("(e) CAF started", wait_until(pg, "()=>window.__caf && __caf.calls.includes('start')", 6000))
     calls = pg.evaluate("()=>__caf.calls")
     check("(e) listener added after start()", calls.index("start") < calls.index("addCustomMessageListener:" + NS))

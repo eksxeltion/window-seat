@@ -1,12 +1,16 @@
 # BL-27 TV variant experiment (test app CEB296EE only)
 
-Written by Claude Code, 2026-12-05 (build 2026-12-05.bl27). Experiment, not a production fix.
+Written by Claude Code, 2026-12-05 (round 1 build 2026-12-05.bl27, round 2 build 2026-12-05.bl27r2). Experiment, not a
+production fix. Sections marked "(Claude Code)" were written by Claude Code; the round 1 grid and the PostHog comparison
+are measurements copied from the TV run and PostHog by the operator (see their labels).
+
+Two sets: round 2 (`?set=2`, the default) and round 1 (`?set=1`, variants A-E, documented below under "Round 1 variants").
 
 ## What it is
 A separate receiver page, `receiver-bl27.html` with `js/receiver-bl27.js` and `css/receiver-bl27.css`, for the
 unpublished test Cast app CEB296EE only. It runs 5 player variants (A-E) x 5 cams by itself, holds each cam for a full
 slot, shows a big readout strip while it runs and a summary grid at the end. A bare cast to the test app with no taps is
-enough.
+enough. (This paragraph describes round 1; round 2 runs 7 variants x 4 cams, see below.)
 
 Production receiver app 48BEB59E is untouched: `receiver.html`, `js/receiver.js`, `css/receiver.css`, `index.html`,
 `js/app.js`, `js/config.js`, `js/data.js`, `sw.js` and `vercel.json` are byte-identical to origin/main, and so is the
@@ -23,7 +27,108 @@ hypotheses side by side. PostHog shows the music player (a second YT.Player) was
 (Dec 4) and when these failed (Dec 5), and the Dec 1 page `receiver-ssdai.html` (one cam player, youtube.com host, no
 origin) played 8 SSDAI cams but never these ids.
 
-## Variants and the hypothesis each tests
+## Round 1 results (TV run Dec 5 3:38 PM PT, source Stephane's TV, build 2026-12-05.bl27, set 1)
+Grid (P = played, first PLAYING seconds; S = stall). Cams: Mori Point iQ7XJDXYSMo, Sharp Park lmec_rcEIL4, Bay Bridge
+CXYr04BWvmc, SF Skyline G8RIAgPxaMc, Hokkaido k4M_fmPptxQ (control).
+
+| variant | Mori | Sharp Park | Bay Bridge | SF Skyline | Hokkaido |
+|---|---|---|---|---|---|
+| A baseline (youtube.com, no origin, no music) | P 4.4 | P 1.6 | P 1.6 | P 1.7 | P 1.8 |
+| B music (A + production-style music player started first) | S | S | S | S | S |
+| C hd720 | P | P | P | P | P |
+| D nocookie+origin | P | P | P | P | P |
+| E fresh+nudge | P | P | P | P | P |
+
+(C, D, E: P on all 5; their seconds were not recorded here.) In B every cam stalled, including the Hokkaido control:
+cam state traces like -1/3/-1/3, loaded fraction 0 to 0.005, `autoplay_blocked` true on 4 of 5 slots, quality shrank to
+medium/large. The music was PLAYING in all 5 slots (`music_active` true). B started the music once at the variant start
+and kept it for all 5 cams: slot 1 loaded the cam 0.6 s after the music PLAYING, slots 2-5 reused the cam player with the
+music already running for 30 s to 2 min. B music: mix nCtOCLv6eFY (141 min), nocookie host + origin, unMute +
+setVolume(50), visible 356x200 box.
+
+Conclusion for round 2: the web-only cams play fine without music in every host/quality/fresh-player config. The music
+player's presence (in the way B ran it) is what breaks them. The question is which part of the coexistence matters.
+
+## Production vs round 1 B (PostHog; receiver events, build 2026-12-02.37 on both days)
+- Dec 4 19:07 PT, session 5e9446d1: a non-SSDAI cam was shown 19:07:20.8, the music reached PLAYING (mix wJ0qLG0tEuc)
+  at 19:07:21.4 (0.6 s later), then web-only Japan cams played with the music running: Hiroshima YnCXegVqpKA first frame
+  19:08:23, Hokkaido k4M_fmPptxQ shown 19:09:26 (loaded 0.93). Dec 4 mixes: EYAWYK4Eqxc (123 min), oByV7k9FTcw (77 min),
+  wJ0qLG0tEuc (68 min, acoustic).
+- Dec 5 09:44, 09:57 and 10:07 sessions: the music started first (mixes 36pepc9RDQg 180 min; nCtOCLv6eFY 141 min, twice),
+  non-web-only cams played, ALL web-only cams (Chamberlin, ABC7, Teleport, UW, Ozolio) failed with loaded 0.0 while the
+  music was PLAYING.
+- Production music player: nocookie host + origin, autoplay 1, loaded by playMix() in onReady, applyAudio()
+  (setVolume(volume) then unMute), CSS `#music` fixed at left 0 top 0, z-index 0, 356x200, opacity 0 (hidden behind the cam,
+  still in the DOM); the production cam is full screen.
+- Round 1 B differed from production in: a visible 356x200 box (production: opacity 0 behind the cam), mix nCtOCLv6eFY
+  (Dec 4 played with the short mixes), the music started first and kept for 5 cams (Dec 4: the cam first, music 0.6 s
+  later), unMute + setVolume(50) (production 60). Hokkaido played with music on Dec 4 (production) but stalled with music
+  on Dec 5 (B).
+
+## Round 2 variants (`?set=2`, the default) (Claude Code)
+Music keeps running; what changes is how the two players coexist. Cams (4, in this order): iQ7XJDXYSMo Mori Point,
+CXYr04BWvmc Bay Bridge, G8RIAgPxaMc SF Skyline, k4M_fmPptxQ Hokkaido (control, played with music on Dec 4).
+`?vid=` may also pick lmec_rcEIL4 (Sharp Park). Default slot 18 s: 7 variants x 4 cams x 18 s = 8.4 min, plus 3 s music
+settle per music-first variant (5 x 3 s, plus up to 6 s each if the music never plays) = about 9 min.
+
+Cam player in every variant: host `https://www.youtube.com`, no origin, production cam playerVars (round 1 A), a fresh
+player at the start of each variant, `loadVideoById` reuse inside the variant. Music player where present: host
+`https://www.youtube-nocookie.com`, `origin: location.origin`, production music playerVars, `loadVideoById` after
+onReady, `setVolume(60)` then `unMute()`, 356x200 unless stated. "Music-first": the music is created and PLAYING (or 6 s
+timeout), then the cam loads 3 s later; the music persists for all 4 cams of the variant.
+
+Styles: `prodhidden` = production CSS exactly (`#music` fixed, left 0, top 0, z-index 0, 356x200, opacity 0,
+pointer-events none; the cam sits above it, full height of its column). `offscreen` = 200x200 at left -400px, fixed.
+`visible` = round 1 B styling (set 1 only). Mixes: MIX_NCT nCtOCLv6eFY (141 min), MIX_SHORT wJ0qLG0tEuc (68 min).
+
+| | label | behavior | tests |
+|---|---|---|---|
+| N | no music | cam only (round 1 A) | Reference |
+| P | prod mirror | music-first, prodhidden, MIX_SHORT, volume 60 | Mirrors Dec 4 production. If P plays, the hidden box with a short mix is fine |
+| H | hidden, long mix | music-first, prodhidden, MIX_NCT | Isolates the mix: P and H differ only in the mix. H vs round 1 B differ only in box (hidden vs visible) and volume (60 vs 50) |
+| F | cam first | per slot the music is torn down; the cam loads first; 2 s after the cam first PLAYING (or 10 s if it never does) the music starts (prodhidden, MIX_NCT) | Dec 4 ordering (cam first, music after). Records whether the cam is still playing at slot end |
+| Z | pause during load | music-first (prodhidden, MIX_NCT) once at variant start; per slot `pauseVideo()` on the music at slot start, load the cam, 1.5 s after the cam first PLAYING (or 10 s) `playVideo()` on the music | Music paused during the cam load, resumed after |
+| U | muted music | music-first, prodhidden, MIX_NCT, `setVolume(0)` + `mute()` | Audio pipeline vs video decode contention (video still decodes, no audio) |
+| T | tiny/offscreen | music-first, offscreen 200x200, MIX_NCT, `setPlaybackQuality("tiny")` once after the music PLAYING | Music size/decode load. The quality call may be a no-op; quality now and levels are recorded |
+
+Run order: N, P, H, F, Z, U, T.
+
+### How to read the round 2 grid
+- N is the reference: it should play all 4 cams (as A in round 1).
+- P vs H: only the mix differs. P plays and H stalls: the long mix is the cause.
+- H vs round 1 B: only the box (hidden vs visible) and volume (60 vs 50) differ. H plays where B stalled: the visible
+  box or volume mattered.
+- F: ordering. F plays while H stalls: the cam must load before the music. Look for `L` cells: the cam played, then died
+  after the music joined.
+- Z: pause. Z plays while H stalls: pausing the music during the cam load is enough.
+- U: audio. U plays while H stalls: the audio pipeline, not video decode, is what conflicts.
+- T: size. T plays while H stalls: the music's video surface size or quality is what conflicts.
+- If all music variants stall and only N plays, the coexistence itself is the problem on this TV and the fix is to not run
+  the music player next to a web-only cam (a product decision). If P also plays, the Dec 5 failures need the Dec 5
+  conditions (long mix, music first).
+- Hokkaido is the control; if it fails where it played on Dec 4, that variant is broken on this TV.
+
+Verdicts: PLAYING, STALL, ERROR, OTHER, and LOST: the cam reached PLAYING but had no moving playhead (or state != 1)
+for the last 4 s of the slot (half the slot if shorter). Grid cell `L<first-PLAYING s>s`, e.g. `L1.6s`. Legend line under
+the grid: `P <s> = played, first PLAYING | L <s> = played, then lost | S = stall | E<code> = error | O = other video`.
+
+Strip line (round 2): `music: state N | PLAYING at X s | mix <first 6 chars> | style <name>`, or `music: off`. X counts from
+the music's creation (music-first variants) or from the slot start (F, where the music is created inside the slot).
+
+Telemetry slot fields added in round 2 (`set`, `music_state_end`, `music_first_playing_ms` with `music_ms_basis`
+`music_start` or `slot_start`, `cam_state_end`, `cam_alive_end`, `lost_after_music`, `music_style`, `music_mix`,
+`music_muted`, `music_paused_during_load`, `music_resumed`, `music_err`, `music_quality_end`, `music_levels_n`). No titles
+or free text; the two mix ids are sent.
+
+## Round 2 TV steps (Claude Code)
+1. In the Cast console, point the test app CEB296EE at
+   `https://<preview-host>/receiver-bl27.html?strip=1&pauseWarnMs=600000&pauseEndMs=1200000` (set 2 is the default; do
+   not touch 48BEB59E). To re-run round 1 use `...&set=1`.
+2. Cast to the test app from the phone. No taps.
+3. Watch about 9 minutes (28 slots of 18 s). Read or photograph the summary grid when it appears.
+4. Single checks: `&variant=H`, `&vid=k4M_fmPptxQ`, `&slotMs=30000`.
+
+## Round 1 variants (`?set=1`) and the hypothesis each tests (Claude Code)
 Every variant starts with a fresh cam player (the previous one is destroyed, new div). Within a variant the player is
 reused with `loadVideoById`, except E.
 
@@ -65,7 +170,7 @@ is fine.
 
 ## Query parameters
 - `?strip=1` accepted (the strip is always on).
-- `?variant=A..E` runs that variant only. `?vid=<11 chars>` runs that cam only. They combine.
+- `?set=1` round 1 (A-E, 5 cams, default slot 30000); default set 2 (N P H F Z U T, 4 cams, default slot 18000). `?variant=<letter of the chosen set>` runs that variant only (a letter from the other set runs everything). `?vid=<11 chars>` runs that cam only. They combine.
 - `?slotMs=<ms>` hold per cam, default 30000 (the full run is 25 slots, about 13 minutes plus the music lead in B).
 - `?stallMs=<ms>` (live STALL threshold, default 8000), `?ytReadyMs=<ms>` (default 15000).
 - `?pauseWarnMs=` / `?pauseEndMs=` pause timers as on the other receivers.
@@ -99,7 +204,7 @@ does not push its own cam. Pause from the phone pauses the cam; stop ends the se
    `https://<preview-host>/receiver-bl27.html?strip=1&pauseWarnMs=600000&pauseEndMs=1200000`
    in the Cast console (this is a registration change on the test app only; do not touch 48BEB59E).
 2. Cast to the test app from the phone. No taps.
-3. Watch about 13 minutes (25 slots of 30s). Read or photograph the summary grid when it appears.
+3. Watch about 13 minutes (25 slots of 30s; this is the round 1 procedure, `&set=1`). Read or photograph the summary grid when it appears.
 4. Optional single checks: add `&variant=D` or `&vid=iQ7XJDXYSMo`.
 
 Tests: `tests/test_receiver_bl27.py` (fake YouTube, mocked CAF, telemetry guard).
