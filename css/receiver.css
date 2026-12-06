@@ -25,8 +25,9 @@ html, body { margin: 0; height: 100%; background: var(--color-field); overflow: 
    the rest of #cam is the night field, so a 4:3 screen shows bars and nothing else. "Fill screen" (html[data-cam-view=fill],
    set from the phone) is the old crop: the iframe is 112% of the screen, centered (6% cropped on every side), so YouTube's
    title bar at the top and its "More videos" strip at the bottom fall outside the frame. Whole picture relies on the
-   player's own chrome settings (controls 0, iv_load_policy 3, modestbranding, rel 0), the pause cover, and our unavailable
-   message to keep YouTube chrome away; it is untested on a real TV. No pointer events reach the iframe either way. */
+   player's own chrome settings (controls 0, iv_load_policy 3, modestbranding, rel 0), our unavailable message, and the
+   pause cover, which receiver.js also raises in Whole picture whenever the cam sits ENDED, PAUSED, CUED or UNSTARTED outside a
+   load (lifted on PLAYING), so YouTube's end and pause cards never show; it is untested on a real TV. No pointer events reach the iframe either way. */
 #cam { position: fixed; inset: 0; background: var(--color-field); z-index: 1; overflow: hidden; }
 #cam iframe, #cam-player {
   position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%);

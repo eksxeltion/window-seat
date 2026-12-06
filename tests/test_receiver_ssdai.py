@@ -559,8 +559,9 @@ if have:
     base_sha = subprocess.run(["git", "merge-base", "HEAD", "origin/main"], cwd=ROOT, capture_output=True, text=True).stdout.strip() or "origin/main"
     # BL-27 changes the production receiver on purpose (cam first, music after), so only the stylesheet is held to the
     # fork point here; the experiment must still not leak into receiver.html or js/receiver.js (checked above).
-    r = subprocess.run(["git", "diff", "--quiet", base_sha, "--", "css/receiver.css"], cwd=ROOT)
-    check("(f) css/receiver.css byte-identical to the origin/main fork point", r.returncode == 0)
+    # BL-32 changes the stylesheet on purpose (Whole picture default); the old crop must survive as the Fill screen rule.
+    css = open(os.path.join(ROOT, "css", "receiver.css")).read()
+    check("(f) css/receiver.css keeps the old 112% crop (left/top -6%, 112%) as the Fill screen rule", 'html[data-cam-view="fill"] #cam iframe' in css and "left: -6%; top: -6%; width: 112%; height: 112%" in css)
 else:
     print("SKIP (f) git diff against origin/main (ref not available)")
 

@@ -219,7 +219,12 @@ with sync_playwright() as p:
         pg.route("**/gviz/tq*", lambda r: r.abort())
         pg.goto(base + "/css/receiver.css")
         ids = pg.evaluate("async(o)=>(await import(o+'/js/data.js')).CAMS.filter(c=>c.default).slice(0,%d).map(c=>c.id)" % start_pool, base)
-        web_ids = [i for i, f in zip(ids, web) if f] if isinstance(web, list) else web or "none"
+        if isinstance(web, dict):  # {"regular": [indexes into ids]}: every cam is web-only except those
+            keep = [ids[k] for k in web["regular"]]
+            all_ids = pg.evaluate("async(o)=>(await import(o+'/js/data.js')).CAMS.map(c=>c.id)", base)
+            web_ids = [i for i in all_ids if i not in keep]
+        else:
+            web_ids = [i for i, f in zip(ids, web) if f] if isinstance(web, list) else web or "none"
         seed(pg, base, web_ids)
         pg.goto(base + "/receiver.html?debug=1" + params)
         wait_until(pg, "()=>__receiver.state.camId && __yt.cam()", 10000)
@@ -354,6 +359,136 @@ with sync_playwright() as p:
     goto_cam(pg, ids[0])
     out = rotate(pg, 3)
     check("2: OFF with a chosen pool of only web-only cams: regular default cams stand in", len(out) >= 3 and all(i not in web for i in out[1:]), str(out))
+    pg.close()
+
+    # a failed regular cam in a mixed chosen pool: healthy regular fallbacks stand in, never stuck on one cam
+    pg, ids, web = rx_page(web=pattern)
+    reg = [i for i in ids if i not in web]
+    send(pg, {"type": "cams", "ids": [ids[2], ids[0], ids[1]]})
+    send(pg, {"type": "settings", "includeWebOnly": False})
+    goto_cam(pg, ids[2])
+    pg.evaluate("()=>__yt.cam().opts.events.onError({data:100})")
+    moved = wait_until(pg, "(c)=>__receiver.state.camId && __receiver.state.camId!==c", 15000, ids[2])
+    check(f"2: OFF, the only chosen regular cam fails: a healthy regular default stands in ({cam_id(pg)})", moved and cam_id(pg) not in web and cam_id(pg) != ids[2], cam_id(pg))
+    pg.close()
+
+    # off, every regular cam failed: a healthy web-only cam is chosen (never allFailed), and rotation keeps moving
+    def fail_current(pg):
+        cur = cam_id(pg)
+        pg.evaluate("()=>__yt.cam().opts.events.onError({data:100})")
+        return wait_until(pg, "(c)=>__receiver.state.camId && __receiver.state.camId!==c", 15000, cur)
+
+    pg, ids, web = rx_page(web={"regular": [2, 5, 7]})
+    reg = [ids[2], ids[5], ids[7]]
+    send(pg, {"type": "cams", "ids": ids})
+    send(pg, {"type": "settings", "includeWebOnly": False})
+    ok = True
+    for r in reg:
+        ok = goto_cam(pg, r) and ok
+        ok = fail_current(pg) and ok
+    check(f"2: OFF, all regular cams fail: a healthy web-only cam is chosen, not stuck or allFailed ({cam_id(pg)})", ok and cam_id(pg) in web, f"{ok} {cam_id(pg)} web={sorted(web)} reg={reg}")
+    check("2: ... and no all-failed retry was entered", not pg.evaluate("()=>(__receiver.events||[]).some(e=>JSON.stringify(e).includes('allFailed'))"))
+    seen = rotate(pg, 3)
+    check("2: OFF, current web-only cam playing, regular cams all failed: rotation moves to other healthy cams", len(seen) == 4 and all(i in web for i in seen) and all(a != b2 for a, b2 in zip(seen, seen[1:])), str(seen))
+    pg.close()
+
+    # only one healthy cam left (a checked web-only cam): it stays, no all-failed retry
+    pg, ids, web = rx_page(web={"regular": [2, 5, 7]})
+    reg = [ids[2], ids[5], ids[7]]
+    send(pg, {"type": "cams", "ids": [ids[0]]})
+    send(pg, {"type": "settings", "includeWebOnly": False})
+    for r in reg:
+        goto_cam(pg, r)
+        fail_current(pg)
+    only = cam_id(pg)
+    goto_cam(pg, ids[0])
+    pg.evaluate("()=>__receiver.expireRotation()")
+    pg.wait_for_timeout(2500)
+    check("2: OFF, a lone healthy web-only cam keeps playing when the regular cams failed (no retry loop)", cam_id(pg) == ids[0] and pg.evaluate("()=>__yt.cam().state") == 1, f"{only} {cam_id(pg)}")
+    pg.close()
+
+    # phone mirror of the same pool
+    pg = phone()
+    pg.evaluate("()=>__mockCast.start()")
+    pg.wait_for_timeout(300)
+    pg.evaluate("()=>__mockCast.reply({type:'state',configured:false})")
+    pg.wait_for_timeout(300)
+    pool_ids = pg.evaluate("()=>__windowSeat.tvRotationIds()")
+    webp = [i for k, i in enumerate(pool_ids) if k % 3 != 2]
+    regp = [i for k, i in enumerate(pool_ids) if k % 3 == 2]
+    pg.evaluate("(w)=>{__windowSeat.cams().forEach(c=>{c.webOnly=w.includes(c.id)})}", webp)
+    pg.evaluate("()=>{__windowSeat.state.includeWebOnly=false}")
+    pg.evaluate("(f)=>__mockCast.reply({type:'state',configured:true,failedCams:f})", regp)
+    pg.wait_for_timeout(300)
+    out = pg.evaluate("()=>__windowSeat.tvRotationIds()")
+    check("2: phone mirror, OFF with every regular cam failed: only healthy web-only cams (as the TV)", len(out) > 0 and not (set(out) & set(regp)) and all(i not in regp for i in out), str(out))
+    pg.evaluate("(f)=>__mockCast.reply({type:'state',configured:true,failedCams:f})", [regp[0]])
+    pg.wait_for_timeout(300)
+    out = pg.evaluate("()=>__windowSeat.tvRotationIds()")
+    check("2: phone mirror, OFF with one regular cam failed: healthy regular cams, no web-only", regp[0] not in out and len(out) >= 1 and not (set(out) & set(webp)), str(out))
+    pg.evaluate("(f)=>__mockCast.reply({type:'state',configured:true,failedCams:f})", [])
+    pg.wait_for_timeout(300)
+    pg.evaluate("()=>{__windowSeat.state.includeWebOnly=true}")
+    out = pg.evaluate("()=>__windowSeat.tvRotationIds()")
+    check("2: phone mirror, ON: web-only cams are in the pool again", bool(set(out) & set(webp)), str(out))
+    pg.context.close()
+
+    # CAF resume: the phone's saved settings go to the TV again
+    pg = phone(init="window.__mockResume=true;" + init)
+    pg.wait_for_timeout(800)
+    s = settings_sent(pg)
+    check("2: a CAF session resume sends the saved settings (OFF, fill)", len(s) >= 1 and s[-1]["includeWebOnly"] is False and s[-1]["camView"] == "fill", str(s))
+    pg.context.close()
+
+    # Whole picture: any settled non-playing state is covered, lifts on PLAYING, Fill is unchanged
+    pg, ids, _ = rx_page()
+    goto_cam(pg, ids[2])
+    cov = lambda: pg.evaluate("()=>document.querySelector('#pause-cover').classList.contains('on')")
+    for name, st in (("ENDED", 0), ("PAUSED", 2), ("CUED", 5), ("UNSTARTED", -1)):
+        pg.evaluate("(s)=>__yt.cam()._set(s)", st)
+        pg.wait_for_timeout(100)
+        check(f"3: Whole picture: {name} is covered by the night field", cov())
+        pg.evaluate("()=>__yt.cam()._set(1)")
+        pg.wait_for_timeout(100)
+        check(f"3: ... and uncovered once it plays again (after {name})", not cov())
+    pg.evaluate("()=>__yt.cam()._set(3)")
+    pg.wait_for_timeout(100)
+    check("3: BUFFERING alone is not covered", not cov())
+    pg.evaluate("()=>__yt.cam()._set(1)")
+    # geometry: the cover hides the iframe letterbox and sits above the cam, in both views
+    for view in ("whole", "fill"):
+        send(pg, {"type": "settings", "camView": view})
+        pg.wait_for_timeout(150)
+        g = pg.evaluate("""()=>{const c=document.querySelector('#pause-cover'), m=document.querySelector('#cam'); const q=c.getBoundingClientRect();
+          return {l:q.left,t:q.top,w:q.width,h:q.height,iw:innerWidth,ih:innerHeight,zc:+getComputedStyle(c).zIndex,zm:+getComputedStyle(m).zIndex,pos:getComputedStyle(c).position}}""")
+        check(f"3: {view}: #pause-cover is the whole viewport and above #cam", near(g["w"], g["iw"]) and near(g["h"], g["ih"]) and near(g["l"], 0) and near(g["t"], 0) and g["zc"] > g["zm"], str(g))
+    send(pg, {"type": "settings", "camView": "fill"})
+    for st in (0, 2, 5, -1):
+        pg.evaluate("(s)=>__yt.cam()._set(s)", st)
+        pg.wait_for_timeout(80)
+        if cov():
+            check(f"3: Fill screen: state {st} leaves the cover off (unchanged)", False)
+            break
+    else:
+        check("3: Fill screen: ENDED, PAUSED, CUED, UNSTARTED leave the cover off (unchanged)", True)
+    pg.close()
+
+    # the stall watchdog moves on from a covered cam to a healthy new cam: the cover must not stay on
+    pg, ids, _ = rx_page()
+    goto_cam(pg, ids[2])
+    pg.evaluate("()=>{__yt.cam().playVideo=function(){}; __yt.cam()._set(2)}")
+    pg.wait_for_timeout(200)
+    check("3: a stalled (PAUSED) cam is covered", pg.evaluate("()=>document.querySelector('#pause-cover').classList.contains('on')"))
+    pg.evaluate("()=>{const r=Date.now.bind(Date); window.__off=0; Date.now=()=>r()+window.__off}")
+    start = cam_id(pg)
+    for jump in (25000, 25000):
+        pg.wait_for_timeout(1300)
+        pg.evaluate("(j)=>{window.__off+=j}", jump)
+    moved = wait_until(pg, "(c)=>__receiver.state.camId && __receiver.state.camId!==c", 20000, start)
+    pg.evaluate("()=>{window.__off=0}")
+    pg.wait_for_timeout(1500)
+    check("3: the watchdog skipped the stalled cam to a new one", moved, cam_id(pg))
+    check("3: ... and the cover is gone over the healthy new cam", pg.evaluate("()=>__yt.cam().state===1 && !document.querySelector('#pause-cover').classList.contains('on')"))
     pg.close()
 
     # a fresh receiver start: the settings arrive silently and the first rotation uses them

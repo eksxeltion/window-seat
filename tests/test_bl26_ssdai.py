@@ -130,7 +130,8 @@ with sync_playwright() as p:
     if have:
         check("(b) vercel.json byte-identical to origin/main", git("diff", "--quiet", "origin/main", "--", "vercel.json").returncode == 0)
         check("(b) .github identical to origin/main", git("diff", "--quiet", "origin/main", "--", ".github").returncode == 0)
-        check("(b) css/receiver.css identical to origin/main", git("diff", "--quiet", "origin/main", "--", "css/receiver.css").returncode == 0)
+        css = open(os.path.join(ROOT, "css", "receiver.css")).read()  # BL-32: Whole picture is the default; the 112% crop is the Fill screen rule
+        check("(b) css/receiver.css keeps the 112% crop as the Fill screen rule", 'html[data-cam-view="fill"] #cam iframe' in css and "width: 112%; height: 112%" in css)
     else:
         print("SKIP (b) git diff against origin/main (ref not available)")
     css = read("css/receiver.css")

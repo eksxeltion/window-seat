@@ -448,7 +448,6 @@ function settleInit(s, joined) {
   logEvent(joined ? "joined a running TV session: adopting its state" : "new TV session: sending this phone's choices");
   if (joined) {
     sendResumeSet(s, true);
-    sendSettingsToTv(); // the phone's saved settings win on a join too (they do not replace the TV's lists)
     if (hooks.onJoin) quietly(() => hooks.onJoin(remote)); // the Cams sheet edits the TV's pool and rules, not the phone's
   } else pushChoices();
   // Taps held while asking go out now, after the push, so they win over it.
@@ -566,6 +565,7 @@ function sendResumeSet(s, joined = false) {
   // Joining: the TV already has its lists (its own sheet fetch, or the sender that set it up). This phone's copy may
   // be older, and replacing the TV's lists can drop cams from its pool or switch the cam or mix it plays.
   if (!joined) sendConfigToTv();
+  sendSettingsToTv(hooks.getLocal(), s); // the phone's saved settings win on a resume and a join too (they never replace the TV's lists)
   // Shuffle only steers the next mix, so it is safe to send on resume: the TV keeps the mix it is playing.
   sendShuffleToTv(hooks.getLocal().shuffle !== false, s);
   send({ type: "getState" });

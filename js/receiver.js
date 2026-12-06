@@ -639,11 +639,18 @@ function pool() {
   if (!chosen.length) chosen = CAMS.filter((c) => c.default && isCastable(c));
   if (!chosen.length) chosen = CAMS.filter(isCastable);
   // BL-31: with "Include web-only cams" off, the automatic rotation (timer, skip, next, shuffle start) leaves web-only cams
-  // out. A pool that would then be empty keeps them (never stuck); a manual "cam" command never goes through pool().
+  // out. Healthy cams only count at each step, so a failed regular cam never hides a healthy fallback. A pool that would
+  // still be empty keeps the web-only cams (never stuck); a manual "cam" command never goes through pool().
   if (!s.includeWebOnly) {
-    let regular = chosen.filter((c) => !isWebOnlyCam(c));
-    if (!regular.length) regular = CAMS.filter((c) => c.default && isCastable(c) && !isWebOnlyCam(c));
-    if (!regular.length) regular = CAMS.filter((c) => isCastable(c) && !isWebOnlyCam(c));
+    const ok = (c) => !isWebOnlyCam(c) && !s.failed.has(c.id);
+    let regular = chosen.filter(ok);
+    if (!regular.length) regular = CAMS.filter((c) => c.default && isCastable(c) && ok(c));
+    if (!regular.length) regular = CAMS.filter((c) => isCastable(c) && ok(c));
+    // No healthy regular cam anywhere: healthy web-only cams (checked, then default, then any) beat an empty pool.
+    const live = (c) => isCastable(c) && !s.failed.has(c.id);
+    if (!regular.length) regular = chosen.filter(live);
+    if (!regular.length) regular = CAMS.filter((c) => c.default && live(c));
+    if (!regular.length) regular = CAMS.filter(live);
     if (regular.length) chosen = regular;
   }
   return rotationPool(chosen.filter((c) => !s.failed.has(c.id)), { skipSleeping: s.skipSleeping, onlyDaytime: s.onlyDaytime });
@@ -892,6 +899,10 @@ function onCamState(e) {
   const code = e.data;
   if (code === YS.PLAYING || code === YS.BUFFERING) camMute();
   if (code === YS.PLAYING && !s.paused) setPauseCover(false);
+  // BL-32: Whole picture has no crop to hide YouTube's title and end cards, so any settled non-playing state seen outside
+  // a pending load (ENDED, PAUSED, CUED, UNSTARTED; never BUFFERING) is covered with the night field until the cam is
+  // PLAYING again (lifted above, unless the user paused) or the next cam commits (commitPending lifts it). Fill screen is unchanged.
+  if (s.camView === "whole" && !pending && (code === YS.ENDED || code === YS.PAUSED || code === YS.CUED || code === YS.UNSTARTED)) setPauseCover(true);
   if (!(pending && pending.loading)) return;
   // Which video is this callback about? Only the player's reported id says. A blank id, or the id of the cam being
   // replaced, is the previous slot's evidence: it is not traced, not an ad, and never commits the new cam.

@@ -259,9 +259,15 @@ function tvRotationCams(now = new Date()) {
   if (!chosen.length) chosen = CAMS.filter(castable);
   if (!state.includeWebOnly) {
     // Mirrors the receiver's pool(): web-only cams sit out of the automatic rotation unless nothing else is left.
-    let regular = chosen.filter((c) => !c.webOnly);
-    if (!regular.length) regular = CAMS.filter((c) => c.default && castable(c) && !c.webOnly);
-    if (!regular.length) regular = CAMS.filter((c) => castable(c) && !c.webOnly);
+    const failed = isCasting() ? failedIds() : new Set();
+    const ok = (c) => !c.webOnly && !failed.has(c.id);
+    let regular = chosen.filter(ok);
+    if (!regular.length) regular = CAMS.filter((c) => c.default && castable(c) && ok(c));
+    if (!regular.length) regular = CAMS.filter((c) => castable(c) && ok(c));
+    const live = (c) => castable(c) && !failed.has(c.id);
+    if (!regular.length) regular = chosen.filter(live);
+    if (!regular.length) regular = CAMS.filter((c) => c.default && live(c));
+    if (!regular.length) regular = CAMS.filter(live);
     if (regular.length) chosen = regular;
   }
   // The TV leaves out the cams that failed there, as its pool() does.
@@ -3050,6 +3056,8 @@ function boot() {
     chromeHidden: () => state.chromeHidden,
     heroCamId: () => heroCamId,
     rotationIds: () => rotationIds(),
+    tvRotationIds: () => tvRotationCams().map((c) => c.id), // test probe
+    cams: () => CAMS, // test probe
     isEnabled,
     renderHero,
   };

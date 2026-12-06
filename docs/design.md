@@ -383,9 +383,13 @@ receiver keeps its defaults (web-only cams included, Whole picture).
 **Include web-only cams** (default on). Off removes web-only cams from the TV's AUTOMATIC rotation: the timer, the skip after a
 failure, the retry, and the next and prev buttons (they walk the pool). The very first cam of a fresh receiver start is picked before the
 phone's settings arrive, so it can still be a web-only cam.
+Known limit: that first cam stays on for its slot even when the phone then applies the opt-out (no mitigation built).
 A manual pick still plays a web-only cam: the `cam` command (a tap on a cam, "Show a cam now", pin). Rules:
 - A pool with only web-only cams never gets stuck: the chosen cams, then the regular default cams, then any regular cam stand
   in; if the whole list is web-only the web-only cams are used as before.
+- Failed cams never count as healthy. With the switch off the pool tries, in order: healthy checked regular cams, healthy
+  regular default cams, any healthy regular cam, then healthy checked cams (web-only allowed), healthy default cams, any
+  healthy castable cam. The phone's pool preview mirrors this. The all-failed retry only happens when nothing healthy is left.
 - Flipping the switch never cuts what is on screen. A web-only cam that is playing finishes its slot and the rotation then
   moves to a regular cam; flipping back on adds them to the next picks.
 - The spacing rule (never two web-only cams back to back) works the same with the switch on.
@@ -396,7 +400,7 @@ A manual pick still plays a web-only cam: the `cam` command (a tap on a cam, "Sh
 spare area (a 4:3 screen) is the night field (#0a1a26). Fill screen is the earlier behavior exactly: on the TV an iframe 112% of
 the screen at -6%/-6%, on the phone the frame covers the viewport. Whole picture removes the crop that kept YouTube's title bar
 and "More videos" strip out of sight, so it depends on the player's own chrome settings (`controls=0`, `iv_load_policy=3`,
-`modestbranding=1`, `rel=0`), the pause cover, and our unavailable and loading cards, which are separate full-screen layers
+`modestbranding=1`, `rel=0`), the pause cover (in Whole picture the receiver also raises it while the cam is ENDED, PAUSED, CUED or UNSTARTED outside a load, and lifts it when the cam is PLAYING again or the next cam commits; Fill screen is unchanged), and our unavailable and loading cards, which are separate full-screen layers
 on the night field and are unchanged. That was NOT checked on a real TV: if a YouTube title or end card shows there, set Fill
 screen (or switch the default back in css/receiver.css). On the phone the local player follows the same setting (portrait: the
 whole picture with bars above and below; Lite mode keeps its smaller render size); the casting remote's still images are
