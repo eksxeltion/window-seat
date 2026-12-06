@@ -101,6 +101,7 @@ def wait_until(pg, js, ms=8000, arg=None):
 
 events = []  # drained telemetry: the receiver keeps its pre-message buffer for 2 minutes only, so each part of this
 consumed = {}  # test uses its own page (under 2 minutes) and drains it before closing
+page_at = [0]  # start index of each receiver page in events (next_page appends after drain)
 
 
 def drain(pg):
@@ -166,6 +167,7 @@ with sync_playwright() as p:
         """A fresh receiver page (own 2 minute telemetry buffer), music playing and settled."""
         global pg
         drain(pg)
+        page_at.append(len(events))
         pg.close()
         pg = b.new_page(viewport={"width": 1920, "height": 1080})
         pg.on("pageerror", lambda e: errs.append(str(e)))
@@ -514,8 +516,15 @@ with sync_playwright() as p:
     r2 = [e for e in rebuilds if e["reason"] == "cam_playing" and e["resumed_s"] == 123]
     check("9: a rebuild reported the resumed position (123 s)", bool(r2))
     check("9: cam_ms and gap_ms are numbers for a cam_playing rebuild", all(isinstance(e["gap_ms"], int) and (e["cam_ms"] is None or isinstance(e["cam_ms"], int)) for e in rebuilds), rebuilds[:2])
-    cam_ids = [e["cam_id"] for e in rebuilds if e["reason"] in ("cam_playing", "start")]
-    check("9: never two cam_playing/start rebuilds in a row for one cam load", all(a != b for a, b in zip(cam_ids, cam_ids[1:])), [(e["cam_id"][:4], e["reason"], e["cam_ms"], e["gap_ms"]) for e in rebuilds])
+    # Scope to one receiver page. evs() concatenates telemetry across next_page() refreshes, and a new
+    # page's first start rebuild can reuse the previous page's last cam id; that is not two rebuilds on one load.
+    cuts = page_at + [len(events)]
+    per_page_ok = True
+    for lo, hi in zip(cuts, cuts[1:]):
+        ids = [e["props"]["cam_id"] for e in events[lo:hi] if e["name"] == "music_rebuild" and e["props"]["reason"] in ("cam_playing", "start")]
+        if not all(x != y for x, y in zip(ids, ids[1:])):
+            per_page_ok = False
+    check("9: never two cam_playing/start rebuilds in a row for one cam load", per_page_ok, [(e["cam_id"][:4], e["reason"], e["cam_ms"], e["gap_ms"]) for e in rebuilds])
     started = evs("mix_started")
     check("9: mix_started fires per mix selection, not per rebuild (fewer than the rebuilds)", len(started) < len(rebuilds), [len(started), len(rebuilds)])
     check("9: mix_started: one per page start (4), one per phone mix pick (2) and ENDED next (1): 7, never one per rebuild", len(started) == 7, [e["mix_id"] for e in started])
