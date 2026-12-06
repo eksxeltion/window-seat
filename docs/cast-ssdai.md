@@ -6,6 +6,8 @@ The knobs below worked on a real CrKey (PR 57 experiment receiver, all 8 web-onl
 strict-origin-when-cross-origin` (set with `<meta name="referrer">` in receiver.html), and exactly one cam YT.Player.
 The production receiver (js/receiver.js, receiver.html, build 2026-12-02.37) now does this. The music player is unchanged
 (youtube-nocookie, with origin): it was not part of the TV test, so music plus an SSDAI cam together is untested on a TV.
+Update 2026-12-05 (BL-27): music plus an SSDAI cam stalled the cam on the TV whenever a music player existed at cam load;
+the receiver now destroys the music before each cam load and rebuilds it after the cam plays, see docs/cast-music-handoff.md.
 The sheet's `cast` column: only `no` keeps a cam off the TV now (js/config.js parseCastable). `web-only` is castable, and
 the phone no longer says "Phone only" for those cams. Live sheet read 2026-12-02: the TV pool went from 93 to 149 cams.
 The per-cam load evidence is reset on every load and a blank or previous-cam video id never counts as the new cam

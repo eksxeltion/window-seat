@@ -22,7 +22,7 @@ For the test Cast app CEB296EE only. Checks:
   (c1) the 8-cam cycle (short ?cycleMs=): starts at cam 1, advances after cycleMs, a stalled or errored cam keeps its slot
       and is recorded as STALL / ERROR, the summary table lists every id with verdict, first PLAYING, loaded fraction
       and a tally, cycle_cam / cycle_summary telemetry, ?vid= stays single-cam, phone cam picks ignored in the cycle;
-  (f) the production receiver files are byte-identical to origin/main (when that ref exists), receiver.html still
+  (f) css/receiver.css is byte-identical to origin/main (when that ref exists; BL-27 changes js/receiver.js on purpose), receiver.html still
       creates its one cam player on www.youtube.com with no origin (BL-26), and production code never emits ssdai_experiment.
 Fake YouTube (tests/fake_youtube.js), mocked CAF (tests/mock_caf_receiver.js); telemetry_guard aborts the real
 telemetry hosts. Usage: test_receiver_ssdai.py BASE_URL"""
@@ -557,8 +557,10 @@ if have:
     # origin/main may have moved on since this branch forked (production bumps its own stamp); compare against the fork
     # point, the state this branch must leave production in. Identical to origin/main whenever main has not moved.
     base_sha = subprocess.run(["git", "merge-base", "HEAD", "origin/main"], cwd=ROOT, capture_output=True, text=True).stdout.strip() or "origin/main"
-    r = subprocess.run(["git", "diff", "--quiet", base_sha, "--", "receiver.html", "js/receiver.js", "css/receiver.css"], cwd=ROOT)
-    check("(f) receiver.html, js/receiver.js, css/receiver.css byte-identical to the origin/main fork point", r.returncode == 0)
+    # BL-27 changes the production receiver on purpose (cam first, music after), so only the stylesheet is held to the
+    # fork point here; the experiment must still not leak into receiver.html or js/receiver.js (checked above).
+    r = subprocess.run(["git", "diff", "--quiet", base_sha, "--", "css/receiver.css"], cwd=ROOT)
+    check("(f) css/receiver.css byte-identical to the origin/main fork point", r.returncode == 0)
 else:
     print("SKIP (f) git diff against origin/main (ref not available)")
 
