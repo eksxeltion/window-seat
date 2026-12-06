@@ -109,7 +109,7 @@ function send(cmd, opts = {}) {
   const fail = (raw) => {
     const code = (raw && raw.code) || raw;
     // Only state-setting commands are safe to resend (a resent "next" or "mix" would act twice).
-    const repeatable = ["pin", "interval", "volume", "mute", "pause", "playMusic", "cams", "getState", "shuffle", "keepPaused"].includes(cmd.type);
+    const repeatable = ["pin", "interval", "volume", "mute", "pause", "playMusic", "cams", "getState", "shuffle", "keepPaused", "settings"].includes(cmd.type);
     if (code === "timeout" && repeatable && !opts.retried) {
       // The channel can lag right after connecting: try once more before reporting,
       // but only on the same session and only if no newer command of this type went out.
@@ -340,6 +340,14 @@ export function sendCamsToTv(ids, rules = {}) {
   send({ type: "cams", ids, skipSleeping: rules.skipSleeping !== false, onlyDaytime: !!rules.onlyDaytime }, { silent: true });
 }
 
+/** BL-31 / BL-32: the phone's persisted Rotation settings ("Include web-only cams", "Cam view"). Its own small command, so
+ *  an older receiver (which ignores unknown types) is unaffected and a new receiver never shows a toast for it. Sent when
+ *  a setting changes, on a new session, and when joining a running TV, so the phone's value always reaches the TV. */
+export function sendSettingsToTv(settings = hooks && hooks.getLocal ? hooks.getLocal() : {}, s = session) {
+  if (!s || s !== session) return;
+  send({ type: "settings", includeWebOnly: settings.includeWebOnly !== false, camView: settings.camView === "fill" ? "fill" : "whole", silent: true }, { silent: true });
+}
+
 /** Send the current cam and mix lists to the TV (only when they come from the sheet). */
 export function sendConfigToTv() {
   if (!session || listInfo.source === "built-in") return;
@@ -557,6 +565,7 @@ function sendResumeSet(s, joined = false) {
   // Joining: the TV already has its lists (its own sheet fetch, or the sender that set it up). This phone's copy may
   // be older, and replacing the TV's lists can drop cams from its pool or switch the cam or mix it plays.
   if (!joined) sendConfigToTv();
+  sendSettingsToTv(hooks.getLocal(), s); // the phone's saved settings win on a resume and a join too (they never replace the TV's lists)
   // Shuffle only steers the next mix, so it is safe to send on resume: the TV keeps the mix it is playing.
   sendShuffleToTv(hooks.getLocal().shuffle !== false, s);
   send({ type: "getState" });
@@ -788,6 +797,7 @@ function pushChoices() {
   renderRemote();
   const quiet = { silent: true };
   sendConfigToTv(); // first, so the cam filter and picks below refer to the same list on the TV
+  sendSettingsToTv(local); // before the cam filter and picks, so the first rotation already follows them
   if (Array.isArray(local.camIds)) send({ type: "cams", ids: local.camIds, skipSleeping: local.skipSleeping !== false, onlyDaytime: !!local.onlyDaytime, silent: true }, quiet);
   // A cast: no cam playing on the phone stays on the phone: the TV starts on its own castable rotation.
   if (local.camId && CAMS.some((c) => c.id === local.camId && c.castable !== false)) send({ type: "cam", id: local.camId, silent: true }, quiet);

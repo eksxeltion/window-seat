@@ -1,4 +1,4 @@
-"""BL-29 (production receiver, build 2026-12-06.39). Docs: docs/cast-music-handoff.md.
+"""BL-29 (production receiver, build 2026-12-06.40). Docs: docs/cast-music-handoff.md.
   1. webOnly parsing: the sheet's cast column ("web-only", " Web-Only ", "no", "yes", blank), the saved copy (also an older
      one without the field), the phone's config message to the receiver, the built-in cams (false). parseCastable is
      unchanged (web-only stays castable).

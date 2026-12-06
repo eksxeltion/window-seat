@@ -1,7 +1,7 @@
 // Window Seat: rotating live cams with Tokyo Chill Lab mixes underneath.
 import { CAMS, MUSIC_CHANNEL, MIXES } from "./data.js";
 import qrcode from "./qr.js";
-import { initCast, castConfigured, sendConfigToTv, sendCamsToTv, isCasting, syncRemoteMode, remoteCmd, remoteMix, remoteCam, remoteVolume, remoteState, castDebugInfo, sendDebugToTv, sendShuffleToTv, telemetryCastState, telemetryCastSessionId, castAvailable } from "./cast.js";
+import { initCast, castConfigured, sendConfigToTv, sendCamsToTv, sendSettingsToTv, isCasting, syncRemoteMode, remoteCmd, remoteMix, remoteCam, remoteVolume, remoteState, castDebugInfo, sendDebugToTv, sendShuffleToTv, telemetryCastState, telemetryCastSessionId, castAvailable } from "./cast.js";
 import { initDebug, isDebugOn } from "./debug.js";
 import { BUILD } from "./build.js";
 import { CAST_APP, CAST_APP_ID, saveCastApp } from "./cast-config.js";
@@ -96,6 +96,9 @@ const cmdMode = () => (isCasting() ? "cast" : "local");
 /** One `command` event for a local action (the cast path reports from js/cast.js act()). */
 const localCommand = (type) => capture("command", { type, mode: "local" });
 const AUTO_REASONS = new Set(["start", "rotate", "skip", "retry", "list"]);
+// BL-31 / BL-32: persisted Rotation settings. Include web-only cams (default on) and Cam view (default Whole picture).
+const storedIncludeWebOnly = store.get("includeWebOnly", true) !== false;
+const storedCamView = store.get("camView", "whole") === "fill" ? "fill" : "whole";
 const storedLite = store.get("lite", null); // null: the user never chose
 
 const savedInterval = store.get("interval", 60);
@@ -125,6 +128,8 @@ const state = {
   // Time of day (Rotation settings): session-only, never stored, so every page load starts on Skip night.
   skipSleeping: DEFAULT_TIME_RULES.skipSleeping,
   onlyDaytime: DEFAULT_TIME_RULES.onlyDaytime,
+  includeWebOnly: storedIncludeWebOnly, // applies to the TV rotation only; the phone's own playback never filters web-only cams
+  camView: storedCamView, // "whole" (fit the 16:9 picture) or "fill" (cover, the old crop); the TV follows it too
   failed: new Set(),
   pinned: false,
   feedPaused: false, // Pause stops the whole feed (cam and music); independent of pinned
@@ -252,6 +257,27 @@ function tvRotationCams(now = new Date()) {
   let chosen = CAMS.filter((c) => ids.has(c.id) && castable(c));
   if (!chosen.length) chosen = CAMS.filter((c) => c.default && castable(c));
   if (!chosen.length) chosen = CAMS.filter(castable);
+  if (!state.includeWebOnly) {
+    // Mirrors the receiver's pool(): web-only cams sit out of the automatic rotation unless nothing else is left.
+    const failed = isCasting() ? failedIds() : new Set();
+    const ok = (c) => !c.webOnly && !failed.has(c.id);
+    let regular = chosen.filter(ok);
+    // Degraded, not deliberate: several regular cams were chosen and failures left one. Keep it and add healthy default
+    // regular cams, then any healthy regular cam, as the receiver does. A tier of one from the start stays.
+    if (regular.length === 1 && chosen.filter((c) => !c.webOnly).length > 1) {
+      const keep = regular[0];
+      const defs = CAMS.filter((c) => c !== keep && c.default && castable(c) && ok(c));
+      const more = defs.length ? defs : CAMS.filter((c) => c !== keep && castable(c) && ok(c));
+      regular = [keep, ...more];
+    }
+    if (!regular.length) regular = CAMS.filter((c) => c.default && castable(c) && ok(c));
+    if (!regular.length) regular = CAMS.filter((c) => castable(c) && ok(c));
+    const live = (c) => castable(c) && !failed.has(c.id);
+    if (!regular.length) regular = chosen.filter(live);
+    if (!regular.length) regular = CAMS.filter((c) => c.default && live(c));
+    if (!regular.length) regular = CAMS.filter(live);
+    if (regular.length) chosen = regular;
+  }
   // The TV leaves out the cams that failed there, as its pool() does.
   const failed = isCasting() ? failedIds() : new Set();
   return rotationPool(chosen.filter((c) => !failed.has(c.id)), timeRules(), now);
@@ -301,7 +327,8 @@ function cover(on) {
  */
 function sizeCam() {
   const cap = state.lite ? 1280 : 1920;
-  const w = Math.max(window.innerWidth, (window.innerHeight * 16) / 9);
+  // Fill screen covers the viewport (the old crop); Whole picture fits the whole 16:9 frame inside it (bars, never cropped).
+  const w = state.camView === "fill" ? Math.max(window.innerWidth, (window.innerHeight * 16) / 9) : Math.min(window.innerWidth, (window.innerHeight * 16) / 9);
   const s = Math.max(1, w / cap);
   const root = document.documentElement.style;
   root.setProperty("--cw", Math.round(w / s) + "px");
@@ -1488,6 +1515,8 @@ const TIME_OF_DAY = { all: { skipSleeping: false, onlyDaytime: false }, skip: { 
 function renderSettings(casting = isCasting()) {
   setText($("#settings-sub"), casting ? "Applies to the TV while casting." : "Applies to this phone.");
   const tod = timeOfDay();
+  for (const b of $$('[data-action="cam-view"]')) b.setAttribute("aria-checked", String(b.dataset.value === state.camView));
+  for (const b of $$('[data-action="web-only"]')) b.setAttribute("aria-pressed", String(state.includeWebOnly));
   for (const b of $$('[data-action="time-of-day"]')) b.setAttribute("aria-checked", String(b.dataset.value === tod));
   const lockedByLite = state.lite && !casting;
   const sec = casting ? remoteState().interval : rotateSec();
@@ -1522,6 +1551,27 @@ function setTimeOfDay(value) {
   state.skipSleeping = want.skipSleeping;
   state.onlyDaytime = want.onlyDaytime;
   poolChanged("time_rule");
+}
+
+/* BL-31: Include web-only cams. Persisted; while casting it goes to the TV (the receiver keeps a web-only cam on screen
+   until its slot ends). Does not change this phone's own playback. */
+function toggleWebOnly() {
+  state.includeWebOnly = !state.includeWebOnly;
+  store.set("includeWebOnly", state.includeWebOnly);
+  if (isCasting()) sendSettingsToTv();
+  render();
+  renderSettings();
+}
+
+/* BL-32: Cam view. Persisted; changes the phone's own player at once and, while casting, the TV's. */
+function setCamView(value) {
+  if ((value !== "whole" && value !== "fill") || state.camView === value) return;
+  state.camView = value;
+  store.set("camView", value);
+  document.documentElement.dataset.camView = value;
+  sizeCam();
+  if (isCasting()) sendSettingsToTv();
+  renderSettings();
 }
 
 function setIntervalTo(sec) {
@@ -2311,7 +2361,7 @@ function setupCast() {
   }
   if (note) note.textContent = "Tap the Cast button in Chrome and pick your TV. This page then becomes a remote.";
   initCast({
-    getLocal: () => ({ camId: state.currentCamId, mixId: state.mixId, interval: state.intervalSec, volume: state.volume, muted: state.muted, shuffle: state.shuffle, camIds: tvCamIds(), ...timeRules() }),
+    getLocal: () => ({ includeWebOnly: state.includeWebOnly, camView: state.camView, camId: state.currentCamId, mixId: state.mixId, interval: state.intervalSec, volume: state.volume, muted: state.muted, shuffle: state.shuffle, camIds: tvCamIds(), ...timeRules() }),
     onStart: pauseLocalForCast,
     onEnd: resumeAfterCast,
     // Joined a TV another sender set up: the Cams sheet takes the TV's pool and rules, so one toggle sends only that change.
@@ -2824,6 +2874,10 @@ function handleAction(action, btn) {
       return watchNow(id);
     case "time-of-day":
       return setTimeOfDay(btn.dataset.value);
+    case "cam-view":
+      return setCamView(btn.dataset.value);
+    case "web-only":
+      return toggleWebOnly();
     case "set-interval":
       return setIntervalTo(Number(btn.dataset.value));
     case "open-settings":
@@ -2955,6 +3009,7 @@ function boot() {
   bindInput();
   render();
   body.classList.toggle("lite", state.lite);
+  document.documentElement.dataset.camView = state.camView;
   if (isTv) {
     body.classList.add("tv");
     // Keep the Start button focused until the user starts (TV browsers sometimes drop initial focus).
@@ -3009,6 +3064,8 @@ function boot() {
     chromeHidden: () => state.chromeHidden,
     heroCamId: () => heroCamId,
     rotationIds: () => rotationIds(),
+    tvRotationIds: () => tvRotationCams().map((c) => c.id), // test probe
+    cams: () => CAMS, // test probe
     isEnabled,
     renderHero,
   };

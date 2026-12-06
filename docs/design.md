@@ -318,6 +318,7 @@ Rotation settings:
 - Time of day is one segmented control with three mutually exclusive options: All hours, Skip night (the default), and Daytime. Helper copy: "Skip night: midnight to 6 AM local sits out. Daytime is 7 AM to 7 PM." The control is session-only and resets each visit (Skip night on). A sleeping cam stays visible in list order, marked with its local time and an "Asleep" label, and sits out of rotation unless All hours is selected. Daytime rotates only cams where it is 7 AM to 7 PM local time. The phone still sends the existing `skipSleeping` and `onlyDaytime` flags to the TV (Skip night: skip sleeping on, only daytime off; Daytime: only daytime on, skip sleeping stays on; All hours: both off). Do not keep two overlapping toggles.
 - Playback: "Change cam every", 30 s or 60 s, default 60 s, with the caption "How long each cam stays on the TV." (or on this phone when not casting).
 - Lite mode is hidden while casting. It remains available for local play only, as a secondary control, with the caption that it is a smaller picture for slow connections on this phone.
+- Include web-only cams (BL-31) is a switch row, on by default, with the caption "Web-only cams pause the TV's music while they play. Turn off to keep them out of the TV's automatic rotation. A cam you pick yourself still plays." Cam view (BL-32) is a two-option segmented control (radio pattern, arrow keys move and select): Whole picture (default) and Fill screen. See Cast settings.
 - Done closes the sheet.
 - Footer: list source and build, for example "List: Sheet, 154 cams, 16 mixes. TV build 2026-11-20.35."
 
@@ -363,11 +364,47 @@ While the feed is paused, a persistent "Paused" pill stays on the TV, and the ni
 
 ### No YouTube chrome on the TV
 
-The cam player runs with `controls=0`, `disablekb=1`, `fs=0`, `iv_load_policy=3`, `modestbranding=1`, `rel=0` and `playsinline=1`. Its iframe is overscaled to 112% and centered, so the title bar and the "More videos" strip fall outside the frame, and it takes no pointer events. The music player stays hidden behind the cam.
+The cam player runs with `controls=0`, `disablekb=1`, `fs=0`, `iv_load_policy=3`, `modestbranding=1`, `rel=0` and `playsinline=1`. Under the "Fill screen" Cam view its iframe is overscaled to 112% and centered, so the title bar and the "More videos" strip fall outside the frame; under the default "Whole picture" it is the 16:9 frame fitted inside the screen (no crop) and relies on those player settings, the pause cover and our own unavailable card instead (untested on a real TV). It takes no pointer events either way. The music player stays hidden behind the cam.
 
 When a cam cannot play (a YouTube error such as 100, 101 or 150, no PLAYING within the load timeout, or a stall), the receiver cuts to the night field and shows "This window is closed for now. Next window in 5 seconds." centered, 32/40 Jakarta 500, over any YouTube error card, then moves on to the next cam with the existing skip. The message clears when the next cam is on screen. While a cam is still loading (UNSTARTED, BUFFERING or an unseen ad, up to 60s while anything is loading) the field stays dark, and after 3s a quiet "Loading cam..." card (same 32/40 Jakarta 500) shows in place of the black; it is not a failure and "This window is closed" does not appear. A cam that loads nothing at all for 8s is skipped quietly: no closed message, the Loading card (or the black field) simply stays up until the next cam is on screen. If every cam failed, it reads "This window is closed for now." while the receiver waits a minute before trying again.
 
 No debug strip unless Debug mode is on. See Debug mode.
+
+## Cast settings (BL-31, BL-32)
+
+Two phone settings in the Rotation settings sheet that reach the TV. Both are stored on the phone (`windowSeat.includeWebOnly`,
+`windowSeat.camView`), so unlike Time of day they survive a reload. The phone sends one command,
+`{type:"settings", includeWebOnly:boolean, camView:"whole"|"fill", silent:true}`, when either changes, when a new Cast session
+pushes its choices, and on every join of a running TV (the saved values win; a join still never replaces the TV's lists). The
+receiver checks each field, ignores anything else, keeps them in its state (and in every `state` reply as `includeWebOnly` and
+`camView`) and applies them live. An older receiver ignores the unknown command; an older phone never sends it, so a new
+receiver keeps its defaults (web-only cams included, Whole picture).
+
+**Include web-only cams** (default on). Off removes web-only cams from the TV's AUTOMATIC rotation: the timer, the skip after a
+failure, the retry, and the next and prev buttons (they walk the pool). The very first cam of a fresh receiver start is picked before the
+phone's settings arrive, so it can still be a web-only cam.
+Known limit: that first cam stays on for its slot even when the phone then applies the opt-out (no mitigation built).
+A manual pick still plays a web-only cam: the `cam` command (a tap on a cam, "Show a cam now", pin). Rules:
+- A pool with only web-only cams never gets stuck: the chosen cams, then the regular default cams, then any regular cam stand
+  in; if the whole list is web-only the web-only cams are used as before.
+- Failed cams never count as healthy. With the switch off the pool tries, in order: healthy checked regular cams, healthy
+  regular default cams, any healthy regular cam, then healthy checked cams (web-only allowed), healthy default cams, any
+  healthy castable cam. The phone's pool preview mirrors this. The all-failed retry only happens when nothing healthy is left.
+- Flipping the switch never cuts what is on screen. A web-only cam that is playing finishes its slot and the rotation then
+  moves to a regular cam; flipping back on adds them to the next picks.
+- The spacing rule (never two web-only cams back to back) works the same with the switch on.
+- It does not touch local phone playback (that never filtered web-only cams). The phone's Cams list keeps web-only cams
+  selectable; its "in rotation" count for the TV leaves them out while the switch is off.
+
+**Cam view** (default Whole picture). Whole picture fits the 16:9 cam frame inside the screen, centered, never cropped; any
+spare area (a 4:3 screen) is the night field (#0a1a26). Fill screen is the earlier behavior exactly: on the TV an iframe 112% of
+the screen at -6%/-6%, on the phone the frame covers the viewport. Whole picture removes the crop that kept YouTube's title bar
+and "More videos" strip out of sight, so it depends on the player's own chrome settings (`controls=0`, `iv_load_policy=3`,
+`modestbranding=1`, `rel=0`), the pause cover (in Whole picture the receiver also raises it while the cam is ENDED, PAUSED, CUED or UNSTARTED outside a load, and lifts it when the cam is PLAYING again or the next cam commits; Fill screen is unchanged), and our unavailable and loading cards, which are separate full-screen layers
+on the night field and are unchanged. That was NOT checked on a real TV: if a YouTube title or end card shows there, set Fill
+screen (or switch the default back in css/receiver.css). On the phone the local player follows the same setting (portrait: the
+whole picture with bars above and below; Lite mode keeps its smaller render size); the casting remote's still images are
+unchanged. No telemetry events are added for either setting.
 
 ## Interaction model
 

@@ -18,8 +18,8 @@
   <!-- Web fonts (Fraunces, Plus Jakarta Sans, Noto Sans JP) are added by js/app.js after load, so a failed or slow
        font request never blocks the page. The CSS stacks fall back to Source Serif 4 and system-ui. Roboto Mono is
        requested only when Debug is turned on. -->
-  <link rel="stylesheet" href="css/style.css?v=2026-12-06.39">
-  <script type="module" src="js/app.js?v=2026-12-06.39"></script>
+  <link rel="stylesheet" href="css/style.css?v=2026-12-06.40">
+  <script type="module" src="js/app.js?v=2026-12-06.40"></script>
 </head>
 <body class="is-starting kbd">
   <!-- Icon sprite: 24px line icons, 2px stroke, round caps and joins. The Cast glyphs are the official Material
@@ -206,6 +206,19 @@
         </div>
         <button class="switch cam-switch" type="button" data-action="lite" id="cams-lite" aria-pressed="false" aria-labelledby="lite-title" aria-describedby="lite-caption"><span class="switch-track"><span class="switch-thumb"></span></span></button>
       </div>
+      <div class="settings-row" id="web-only-row">
+        <div class="settings-row-text">
+          <p class="settings-row-title" id="web-only-title">Include web-only cams</p>
+          <p class="settings-row-caption" id="web-only-caption">Web-only cams pause the TV's music while they play. Turn off to keep them out of the TV's automatic rotation. A cam you pick yourself still plays.</p>
+        </div>
+        <button class="switch cam-switch" type="button" data-action="web-only" id="cams-web-only" aria-pressed="true" aria-labelledby="web-only-title" aria-describedby="web-only-caption"><span class="switch-track"><span class="switch-thumb"></span></span></button>
+      </div>
+      <h3 class="settings-label" id="view-label">Cam view</h3>
+      <div class="segmented segmented-3" id="cams-view" role="radiogroup" aria-labelledby="view-label" aria-describedby="view-help">
+        <button class="seg" type="button" role="radio" aria-checked="true" data-action="cam-view" data-value="whole"><svg class="icon seg-check" aria-hidden="true"><use href="#i-check"></use></svg>Whole picture</button>
+        <button class="seg" type="button" role="radio" aria-checked="false" data-action="cam-view" data-value="fill"><svg class="icon seg-check" aria-hidden="true"><use href="#i-check"></use></svg>Fill screen</button>
+      </div>
+      <p class="settings-help" id="view-help">Whole picture shows every edge of the cam, with dark bars where the screen is a different shape. Fill screen crops the edges to fill the screen.</p>
       <button class="btn btn-primary settings-done" type="button" data-action="close-settings">Done</button>
       <p class="settings-foot"><span class="list-status"></span><span id="settings-build"></span></p>
     </section>

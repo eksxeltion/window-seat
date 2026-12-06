@@ -19,7 +19,7 @@ SHOTS = os.environ.get("WS_SHOT_DIR", "")
 STORE = "windowSeat.sheetConfig.v2"
 # Monday 16 November 2026, 11:32 PM UTC: 8:32 AM in Tokyo, 12:32 AM in Paris (asleep), 3:32 PM in Los Angeles.
 CLOCK = "2026-11-16T23:32:00Z"
-TV_BUILD = "2026-12-06.39"
+TV_BUILD = "2026-12-06.40"
 fails, logs = [], []
 
 
@@ -390,7 +390,7 @@ with sync_playwright() as p:
               and pg.get_attribute(f'#cams-time-of-day [data-value="{value}"]', "aria-checked") == "true")
     # Keyboard: each radiogroup is one tab stop; arrows move and select within it.
     tabbable = pg.evaluate("()=>[...document.querySelectorAll('#rotation-settings [role=radiogroup]')].map(g=>[...g.querySelectorAll('[role=radio]')].filter(b=>b.tabIndex>=0).map(b=>b.dataset.value))")
-    check(f"settings: one tab stop per radiogroup, on the selected segment ({tabbable})", tabbable == [["skip"], ["60"]])
+    check(f"settings: one tab stop per radiogroup, on the selected segment ({tabbable})", tabbable == [["skip"], ["60"], ["whole"]])
     pg.focus('#cams-time-of-day [data-value="skip"]')
     pg.evaluate("()=>__mockCast.sent.length=0")
     pg.keyboard.press("ArrowRight")

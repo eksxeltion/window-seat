@@ -10,7 +10,7 @@ import { applyConfig, refreshFromSheet, listInfo, parseWebOnly } from "./config.
 import { camLocalTime, placeLine, rotationPool } from "./localtime.js";
 import { initTelemetry, capture, captureError, receiverTelemetryMessage, flushTelemetry, telemetryActive } from "./telemetry.js";
 
-export const BUILD = "2026-12-06.39"; // shown on the TV; bump on every receiver change
+export const BUILD = "2026-12-06.40"; // shown on the TV; bump on every receiver change
 const NAMESPACE = "urn:x-cast:com.windowseat";
 const CAF_URL = "https://www.gstatic.com/cast/sdk/libs/caf_receiver/v3/cast_receiver_framework.js";
 const YT_URL = "https://www.youtube.com/iframe_api";
@@ -129,9 +129,12 @@ const s = {
   poolIds: null, // cam ids chosen on the phone (Cams filters); null = the default cams
   skipSleeping: true, // time-of-day rules from the phone's Cams sheet (session-only there too)
   onlyDaytime: false,
+  includeWebOnly: true, // BL-31: the phone's "Include web-only cams" (default on); off keeps them out of the automatic rotation
+  camView: "whole", // BL-32: "whole" (the whole 16:9 picture, default) or "fill" (the old 112% overscale crop)
   failed: new Set(),
 };
 const log = [];
+document.documentElement.dataset.camView = s.camView;
 /* Never throws: callers such as failCam rely on it to reach the skip and the retry timer. */
 function note(type, detail) {
   try {
@@ -160,6 +163,13 @@ const castableById = (id) => isCastable(camById(id));
 const isWebOnlyCam = (c) => !!c && parseWebOnly(c.castNote ?? c.cast, c.webOnly);
 const mixById = (id) => MIXES.find((m) => m.id === id) || null;
 
+/* BL-32: apply the phone's Cam view live: one attribute on <html> that css/receiver.css reads. "whole" is also the state
+   before any phone message. */
+function setCamView(v) {
+  s.camView = v === "fill" ? "fill" : "whole";
+  document.documentElement.dataset.camView = s.camView;
+}
+
 function snapshot() {
   const cam = camById(s.camId);
   const mix = mixById(s.mixId);
@@ -182,6 +192,8 @@ function snapshot() {
     poolIds: s.poolIds,
     skipSleeping: s.skipSleeping,
     onlyDaytime: s.onlyDaytime,
+    includeWebOnly: s.includeWebOnly,
+    camView: s.camView,
     failedCams: Array.from(s.failed),
     // Pause timeout (receiver owned): true from the warning point until resume, Keep paused or another command.
     pauseWarning: pt.phase === "warning",
@@ -626,6 +638,29 @@ function pool() {
   let chosen = picked.filter(isCastable);
   if (!chosen.length) chosen = CAMS.filter((c) => c.default && isCastable(c));
   if (!chosen.length) chosen = CAMS.filter(isCastable);
+  // BL-31: with "Include web-only cams" off, the automatic rotation (timer, skip, next, shuffle start) leaves web-only cams
+  // out. Healthy cams only count at each step, so a failed regular cam never hides a healthy fallback. A pool that would
+  // still be empty keeps the web-only cams (never stuck); a manual "cam" command never goes through pool().
+  if (!s.includeWebOnly) {
+    const ok = (c) => !isWebOnlyCam(c) && !s.failed.has(c.id);
+    let regular = chosen.filter(ok);
+    // Degraded, not deliberate: the chosen tier had several regular cams and failures left exactly one. Keep it and add the
+    // healthy default regular cams, then any healthy regular cam, so rotation still moves. A tier of one from the start stays.
+    if (regular.length === 1 && chosen.filter((c) => !isWebOnlyCam(c)).length > 1) {
+      const keep = regular[0];
+      const defs = CAMS.filter((c) => c !== keep && c.default && isCastable(c) && ok(c));
+      const more = defs.length ? defs : CAMS.filter((c) => c !== keep && isCastable(c) && ok(c));
+      regular = [keep, ...more];
+    }
+    if (!regular.length) regular = CAMS.filter((c) => c.default && isCastable(c) && ok(c));
+    if (!regular.length) regular = CAMS.filter((c) => isCastable(c) && ok(c));
+    // No healthy regular cam anywhere: healthy web-only cams (checked, then default, then any) beat an empty pool.
+    const live = (c) => isCastable(c) && !s.failed.has(c.id);
+    if (!regular.length) regular = chosen.filter(live);
+    if (!regular.length) regular = CAMS.filter((c) => c.default && live(c));
+    if (!regular.length) regular = CAMS.filter(live);
+    if (regular.length) chosen = regular;
+  }
   return rotationPool(chosen.filter((c) => !s.failed.has(c.id)), { skipSleeping: s.skipSleeping, onlyDaytime: s.onlyDaytime });
 }
 
@@ -872,6 +907,10 @@ function onCamState(e) {
   const code = e.data;
   if (code === YS.PLAYING || code === YS.BUFFERING) camMute();
   if (code === YS.PLAYING && !s.paused) setPauseCover(false);
+  // BL-32: Whole picture has no crop to hide YouTube's title and end cards, so any settled non-playing state seen outside
+  // a pending load (ENDED, PAUSED, CUED, UNSTARTED; never BUFFERING) is covered with the night field until the cam is
+  // PLAYING again (lifted above, unless the user paused) or the next cam commits (commitPending lifts it). Fill screen is unchanged.
+  if (s.camView === "whole" && !pending && (code === YS.ENDED || code === YS.PAUSED || code === YS.CUED || code === YS.UNSTARTED)) setPauseCover(true);
   if (!(pending && pending.loading)) return;
   // Which video is this callback about? Only the player's reported id says. A blank id, or the id of the cam being
   // replaced, is the previous slot's evidence: it is not traced, not an ad, and never commits the new cam.
@@ -1760,6 +1799,12 @@ function handle(raw, senderId) {
         if (quiet && pending && pending.camId === cmd.id) shownReason = "start"; // the phone's cam on connect, not a pick
         if (!quiet) flash(camById(cmd.id).title);
       }
+      break;
+    case "settings":
+      // BL-31 / BL-32: the phone's Rotation settings. Each field is optional and checked, so an older or newer phone is safe.
+      // No restart of the rotation clock: a web-only cam on screen finishes its slot, the next pick uses the new pool.
+      if (typeof cmd.includeWebOnly === "boolean") s.includeWebOnly = cmd.includeWebOnly;
+      if (cmd.camView === "whole" || cmd.camView === "fill") setCamView(cmd.camView);
       break;
     case "keepPaused":
       // "Keep paused" on the phone: the full timer again, still paused (restarted above). Never resumes.
