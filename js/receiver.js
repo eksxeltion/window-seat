@@ -6,11 +6,11 @@
 // receiver without changing how sessions are created, so a TV whose channel never connects is diagnosed by
 // loading receiver.html?debug=1 (or ?strip=1) instead. The registered receiver URL stays unchanged.
 import { CAMS, MIXES } from "./data.js";
-import { applyConfig, refreshFromSheet, listInfo } from "./config.js";
+import { applyConfig, refreshFromSheet, listInfo, parseWebOnly } from "./config.js";
 import { camLocalTime, placeLine, rotationPool } from "./localtime.js";
 import { initTelemetry, capture, captureError, receiverTelemetryMessage, flushTelemetry, telemetryActive } from "./telemetry.js";
 
-export const BUILD = "2026-12-05.38"; // shown on the TV; bump on every receiver change
+export const BUILD = "2026-12-06.39"; // shown on the TV; bump on every receiver change
 const NAMESPACE = "urn:x-cast:com.windowseat";
 const CAF_URL = "https://www.gstatic.com/cast/sdk/libs/caf_receiver/v3/cast_receiver_framework.js";
 const YT_URL = "https://www.youtube.com/iframe_api";
@@ -154,6 +154,10 @@ const camById = (id) => CAMS.find((c) => c.id === id) || null;
    cams) is castable since the SSDAI embed fix (docs/cast-ssdai.md). */
 const isCastable = (c) => !!c && c.castable !== false;
 const castableById = (id) => isCastable(camById(id));
+/* BL-29: the single source of truth for "web-only" (server-stitched SSDAI) cams. Only these need the music handoff and
+   the rotation spacing. js/config.js sets cam.webOnly from the sheet's cast column; a stored or phone cam without the
+   field is derived from castNote here. Built-in cams are regular. */
+const isWebOnlyCam = (c) => !!c && parseWebOnly(c.castNote ?? c.cast, c.webOnly);
 const mixById = (id) => MIXES.find((m) => m.id === id) || null;
 
 function snapshot() {
@@ -645,15 +649,13 @@ function idleNoCastable() {
 
 /** Load the next castable cam after fromId, or rest on the night field when there is none. */
 function loadNextCastable(reason, fromId) {
-  const next = pick(fromId, 1);
+  const next = pick(fromId, 1, true);
   if (next) beginLoad(next, reason);
   else idleNoCastable();
 }
 
-/** Next usable cam after fromId in the given direction (1 or -1), in list order. */
-function pick(fromId, dir) {
-  const list = pool();
-  if (!list.length) return null;
+/** One step in list order from fromId inside list (no spacing rule). */
+function stepFrom(list, fromId, dir) {
   const i = list.findIndex((c) => c.id === fromId);
   if (i !== -1) return list[(i + dir + list.length) % list.length].id;
   // fromId is outside the pool (asleep, unchecked or failed): continue from its place in the full list.
@@ -665,6 +667,26 @@ function pick(fromId, dir) {
     if (list.includes(cam)) return cam.id;
   }
   return list[0].id;
+}
+
+/** Next usable cam after fromId in the given direction (1 or -1), in list order.
+ *  BL-29 spacing: with auto true (rotation timer, skip after a failure, retry or list change; never a button or a pick
+ *  from the remote) and the cam just shown or loading web-only, web-only candidates are skipped in pool order until a
+ *  regular cam is found, so two web-only cams are never back to back. With no regular cam in the pool the plain next cam
+ *  is returned (never stuck). Manual next/prev presses call pick without auto: they are honored literally (next = the
+ *  next cam in the list), as are "cam" commands, which do not call pick at all. */
+function pick(fromId, dir, auto = false) {
+  const list = pool();
+  if (!list.length) return null;
+  const first = stepFrom(list, fromId, dir);
+  const prevWeb = isWebOnlyCam(camById(fromId)) || isWebOnlyCam(camById(s.camId));
+  if (!auto || dir < 0 || !prevWeb || !isWebOnlyCam(camById(first))) return first;
+  let cur = first;
+  for (let k = 0; k < list.length; k++) {
+    if (!isWebOnlyCam(camById(cur))) return cur;
+    cur = stepFrom(list, cur, dir);
+  }
+  return first;
 }
 
 function beginLoad(camId, reason = "rotate", origin = reason) {
@@ -696,14 +718,24 @@ function beginLoad(camId, reason = "rotate", origin = reason) {
   stall = null;
   showLoading(false);
   fadeTo(true);
-  // BL-27: cam first, music after. A newer cam load cancels the previous cycle's rebuild and fades; the music fades out
-  // while the blackout comes up, and camPlayer.loadVideoById only runs once the music player is destroyed (the fade
-  // takes MUSIC_FADE_OUT_MS, so the load starts at most about 2s after this call; no wait when no music is playing).
-  musicCycleCancel();
-  musicTeardownStart();
+  // BL-27 + BL-29: cam first, music after, for web-only (SSDAI) cams only. A newer cam load cancels the previous cycle's
+  // rebuild and fades. A web-only load fades the music out while the blackout comes up and only runs loadVideoById once
+  // the music player is destroyed (at most about 2s after this call; no wait when no music is playing). A regular cam
+  // leaves a live music player completely alone (no fade, no destroy, no volume change, same as build .37); when the
+  // music is already gone (a web-only cam took it) the regular load does not wait and the music is rebuilt soon after
+  // the cam is PLAYING; the very first regular cam starts the music at once.
+  musicFbResolve("superseded");
+  const web = isWebOnlyCam(camById(camId));
+  const leaveMusic = !web && !!musicPlayer && !musicOut; // regular cam, live music: hands off
+  if (!leaveMusic) {
+    musicCycleCancel();
+    if (web) musicTeardownStart();
+  }
+  if (!web && !musicPlayer && !musicOut && !musicEver && !musicHeld) musicScheduleRebuild("cam_playing", 0); // first cam: music at once
+  const music = { web, leave: leaveMusic };
   setTimeout(() => {
     if (my !== token) return;
-    whenMusicGone(() => {
+    const go = () => {
       if (my !== token) return;
       pending.loading = true;
       pending.startedAt = Date.now();
@@ -711,11 +743,14 @@ function beginLoad(camId, reason = "rotate", origin = reason) {
       pending.mediaAt = pending.startedAt;
       camMute();
       trace.at = Date.now();
-      camCycle = { camId, loadAt: trace.at, playedAt: 0 };
-      musicArmFallback(reason);
+      camCycle = { camId, loadAt: trace.at, playedAt: 0, settleMs: music.web ? MUSIC_SETTLE_MS : MUSIC_REGULAR_SETTLE_MS };
+      if (!musicPlayer) musicArmFallback(reason);
       quietly(() => camPlayer.loadVideoById(camId));
       camMute();
-    });
+    };
+    // A regular cam never waits for the music, except for a fade-out a web-only load already started (it must finish).
+    if (music.web || musicOut) whenMusicGone(go);
+    else go();
   }, s.camId ? FADE_MS : 0);
 }
 
@@ -744,6 +779,7 @@ function commitPending() {
   }
   const loadDiag = { ...loadFields(pending), ignored_playing: trace ? intOr(trace.ignoredPlaying, 0) : undefined };
   s.camId = cam.id;
+  if (pending.musicRetried) musicFbResolve("recovered");
   pending = null;
   stall = null;
   musicOnCamPlaying();
@@ -778,6 +814,8 @@ function failCam(camId, why) {
   const mine = pending && pending.camId === camId ? pending : null;
   const recovery = mine && mine.loading ? quietly(() => loadFields(mine)) : { nudged: 0, retried: 0 };
   const isLoadWait = why === "load timeout" || fast;
+  if (isLoadWait && mine && musicSafetyNet(mine, why)) return; // BL-29: regular cam stalled next to live music: one retry
+  if (mine && mine.musicRetried) musicFbResolve("failed");
   const scope = isLoadWait && pending && pending.camId === camId ? "load" : "snapshot";
   const diag = isLoadWait || why === "stalled" ? quietly(() => camDiag(camId, scope)) : undefined;
   if (diag) {
@@ -798,7 +836,7 @@ function failCam(camId, why) {
   const from = pending && pending.camId === camId ? rotateOrigin : "skip";
   pending = null;
   stall = null;
-  const next = pick(camId, 1);
+  const next = pick(camId, 1, true);
   const cardWasUp = !!(mine && mine.cardShown);
   showLoading(false);
   if (fast && next) showUnavailable(false);
@@ -1019,7 +1057,7 @@ function camTick() {
     return;
   }
   if (!s.pinned && now >= nextSwapAt) {
-    const next = pick(s.camId, 1);
+    const next = pick(s.camId, 1, true);
     if (next && next !== s.camId) beginLoad(next);
     else nextSwapAt = now + s.interval * 1000;
   }
@@ -1063,6 +1101,7 @@ function createCamPlayer() {
    order (the music player does not exist before it). While the player is gone (the gap) the state s and the phone
    keep working: commands update s and take effect on the rebuilt player. */
 const MUSIC_SETTLE_MS = 2000; // cam PLAYING this long before the fresh music player is created
+const MUSIC_REGULAR_SETTLE_MS = 500; // BL-29: after a regular cam, the music comes back this soon (nothing to protect)
 const MUSIC_FALLBACK_MS = 10000; // cam load issued this long ago and still not PLAYING: rebuild the music anyway
 const MUSIC_FADE_OUT_MS = 1700; // ramp down before destroy, in step with the 400ms blackout and the cam swap
 const MUSIC_FADE_IN_MS = 2500; // ramp up on the rebuilt player
@@ -1301,9 +1340,13 @@ function captureRebuild(reason, plan) {
 
 /** Create the fresh music player (once per cam load, plus one retry). */
 function musicRebuild(reason) {
+  if (musicPlayer || musicOut || !window.YT || !window.YT.Player) {
+    clearTimeout(musicSettleTimer); // stale timers of an earlier cycle; a live player keeps its own watch timer
+    clearTimeout(musicFallbackTimer);
+    return;
+  }
   clearMusicTimers();
   musicChainAt = 0;
-  if (musicPlayer || musicOut || !window.YT || !window.YT.Player) return;
   const held = musicHeld;
   musicHeld = null;
   const pos = held && held.valid && held.mixId === s.mixId ? Math.max(0, Math.floor(held.pos)) : 0;
@@ -1412,7 +1455,7 @@ function musicOnCamPlaying() {
   if (camCycle) camCycle.playedAt = Date.now();
   clearTimeout(musicFallbackTimer);
   musicChainAt = 0;
-  if (!musicPlayer && !musicOut) musicScheduleRebuild("cam_playing", MUSIC_SETTLE_MS);
+  if (!musicPlayer && !musicOut) musicScheduleRebuild("cam_playing", camCycle && camCycle.settleMs !== undefined ? camCycle.settleMs : MUSIC_SETTLE_MS);
 }
 
 /** The cam load was issued: if it never reaches PLAYING the music comes back MUSIC_FALLBACK_MS later. A chain of
@@ -1422,6 +1465,53 @@ function musicArmFallback(reason) {
   if (!(reason === "skip" && musicChainAt)) musicChainAt = now + MUSIC_FALLBACK_MS;
   clearTimeout(musicFallbackTimer);
   musicFallbackTimer = setTimeout(() => musicRebuild("fallback"), Math.max(0, musicChainAt - now));
+}
+
+/* BL-29 safety net (Kent's P3 idea): a REGULAR cam whose load stalls (failCam: "load timeout" or "no_media_fast_fail")
+   while a music player is alive falls back to the web-only path for that cam: fade out and destroy the music, load the
+   same cam once more, and let the normal rebuild (after PLAYING, or the 10s fallback) bring the music back. Once per cam
+   load (pending.musicRetried); a web-only cam never uses it (its teardown already ran). A second stall goes through the
+   normal failCam skip, and the music still returns (fallback timer, next cam PLAYING, or the all-failed 0.5s rebuild).
+   One music_fallback event per fallback, sent when it resolves (outcome recovered, failed or superseded). */
+let musicFb = null; // { camId, why } until the event is sent
+
+function musicFbResolve(outcome) {
+  const fb = musicFb;
+  if (!fb) return;
+  musicFb = null;
+  note("musicFallbackResult", { camId: fb.camId, outcome });
+  capture("music_fallback", { cam_id: fb.camId, why: fb.why, outcome, mode: "cast" });
+}
+
+function musicSafetyNet(mine, why) {
+  if (mine.musicRetried || !mine.loading || !musicPlayer) return false;
+  if (isWebOnlyCam(camById(mine.camId))) return false;
+  const my = token;
+  mine.musicRetried = true;
+  mine.loading = false; // the watchdog and the state handler stand down while the music fades out
+  musicFb = { camId: mine.camId, why: String(why).replace(/\s+/g, "_") };
+  note("musicFallback", { camId: mine.camId, why });
+  musicCycleCancel();
+  musicTeardownStart();
+  whenMusicGone(() => {
+    if (pending !== mine || my !== token) return;
+    const now = Date.now();
+    mine.loading = true;
+    mine.startedAt = mine.lastPatientAt = mine.mediaAt = now;
+    mine.fresh = false; // a stale PLAYING from before the retry must not commit it
+    mine.prevId = mine.camId;
+    mine.idAt = undefined;
+    mine.t0 = undefined;
+    mine.noMedia = false;
+    mine.mediaSeen = false;
+    trace = { at: now, states: [], ignoredPlaying: 0, otherVid: undefined, errors: [] };
+    camCycle = { camId: mine.camId, loadAt: now, playedAt: 0, settleMs: MUSIC_SETTLE_MS };
+    camMute();
+    musicArmFallback("retry");
+    quietly(() => camPlayer.loadVideoById(mine.camId));
+    camMute();
+  });
+  return true;
 }
 
 /** No cam is loading and none will (all failed, nothing castable): the music must not stay gone. */
@@ -1945,11 +2035,11 @@ function afterListChange() {
   if (gone) {
     token++; // drop callbacks of a load for a cam that no longer exists
     pending = null;
-    let next = pick(null, 1);
+    let next = pick(null, 1, true);
     if (!next) {
       // Only failed cams are left: forget the failures and try again now rather than stay black.
       s.failed.clear();
-      next = pick(null, 1);
+      next = pick(null, 1, true);
     }
     if (next) beginLoad(next, "list");
     else idleNoCastable();

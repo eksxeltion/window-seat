@@ -50,6 +50,7 @@ export const CAMS = [
 // castable: false keeps a cam off the TV (the sheet's `cast` column says web-only); it still plays on the phone.
 // Every built-in cam is castable until the sheet says otherwise (the field is filled here so the shape matches the sheet's).
 for (const c of CAMS) c.castable = c.castable !== false;
+for (const c of CAMS) c.webOnly = c.webOnly === true; // BL-29: built-in cams are regular (not SSDAI)
 
 export const MUSIC_CHANNEL = { name: "TOKYO CHILL LAB", url: "https://www.youtube.com/channel/UCfsmpGXkHvQzOLAhCPML91Q" };
 

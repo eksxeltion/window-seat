@@ -1,6 +1,7 @@
-"""BL-27: cam first, music after (production receiver, build 2026-12-05.38). Docs: docs/cast-music-handoff.md.
-On the TV a live music YT.Player at the moment a cam loads stalls the (SSDAI) cam; a fresh music player created after
-the cam reached PLAYING coexists. The receiver cannot tell SSDAI cams apart, so every cam load tears the music down.
+"""BL-27 + BL-29: cam first, music after (production receiver, build 2026-12-06.39). Docs: docs/cast-music-handoff.md.
+On the TV a live music YT.Player at the moment a cam loads stalls a web-only (SSDAI) cam; a fresh music player created
+after the cam reached PLAYING coexists. Since BL-29 only web-only cams use the handoff, so this test seeds a saved list
+in which EVERY cam is web-only (cast column "web-only"); tests/test_bl29_music_scope.py covers regular cams.
   1. order: the first cam is PLAYING before the music player is created, which follows 2s (>= 1.8s) after it.
   2. a later cam load: the music fades out (monotonic setVolume ramp to 0 over about 1.5 to 2s), is destroyed BEFORE
      camPlayer.loadVideoById, no music player exists during the cam load, a new one appears after cam PLAYING + 2s.
@@ -24,6 +25,7 @@ from playwright.sync_api import sync_playwright
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 import telemetry_guard  # noqa: E402,F401  stubs PostHog and Sentry: tests never reach the real hosts
+from web_only_seed import seed  # noqa: E402
 
 base = sys.argv[1].split("?")[0].rstrip("/")
 if base.endswith(".html"):
@@ -85,6 +87,7 @@ def route(pg):
     with open(os.path.join(HERE, "fake_youtube.js")) as f:
         body = f.read() + RECORD
     pg.route("**/iframe_api", lambda r: r.fulfill(status=200, content_type="text/javascript", body=body))
+    pg.route("**/gviz/tq*", lambda r: r.abort())  # no live sheet: the seeded saved list is the list
 
 
 def wait_until(pg, js, ms=8000, arg=None):
@@ -156,6 +159,7 @@ with sync_playwright() as p:
     errs = []
     pg.on("pageerror", lambda e: errs.append(str(e)))
     route(pg)
+    seed(pg, base, "all")
     pg.goto(base + "/receiver.html?debug=1&telemetry=1")
 
     def next_page():
@@ -166,6 +170,7 @@ with sync_playwright() as p:
         pg = b.new_page(viewport={"width": 1920, "height": 1080})
         pg.on("pageerror", lambda e: errs.append(str(e)))
         route(pg)
+        seed(pg, base, "all")
         pg.goto(base + "/receiver.html?debug=1&telemetry=1")
         wait_until(pg, "()=>__receiver.state.camId && __yt.music() && __yt.music().state===1", 14000)
         pg.wait_for_timeout(3300)
