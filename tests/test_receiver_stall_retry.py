@@ -21,6 +21,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
 sys.path.insert(0, HERE)
 import telemetry_guard  # noqa: E402,F401  aborts PostHog and Sentry: tests never reach the real hosts
+from web_only_seed import seed  # noqa: E402
 
 base = sys.argv[1].split("?")[0].rstrip("/")
 if base.endswith(".html"):
@@ -127,6 +128,9 @@ def new_page(b, query=""):
     pg.route("https://fonts.googleapis.com/**", lambda r: r.abort())
     pg.route("**/gviz/tq*", lambda r: r.abort())
     pg.on("pageerror", lambda e: logs.append(f"PAGEERROR: {e}"))
+    # BL-29: this test is about the pending-load watchdog, not the music. Every cam is web-only here (the music handoff
+    # path, as in build .38), so the regular-cam stall safety net (its own tests: test_bl29_safety_net.py) does not retry.
+    seed(pg, base, "all")
     pg.goto(base + "/receiver.html?debug=1&telemetry=1" + query)
     pg.wait_for_function("()=>window.__receiver && __receiver.state.camId", timeout=15000)
     settle(pg)

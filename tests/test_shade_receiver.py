@@ -250,11 +250,22 @@ with sync_playwright() as p:
     rx.evaluate(FAIL_NEXT, None)
     n_calls = rx.evaluate("()=>__yt.cam().calls.length")
     check("never playing: the field is up while it loads, no message yet", wait_until(rx, "()=>window.__failTarget!==null", 3000) and not rx.is_visible("#unavailable"))
-    LOADS = "()=>__yt.cam().calls.filter(c=>c[0]==='loadVideoById' && c[1]===window.__failTarget).length"
     rx.wait_for_timeout(14000)
+    # Regular cam, slow but loading (loaded 0.02): the 60s patience applies. BL-29's safety net must not fire
+    # (it only runs on a true stall: load timeout or no_media_fast_fail). Split the old combined assertion so a
+    # flake names the broken part; dump the receiver log if any part fails.
+    snap = rx.evaluate("""(n) => {
+      const yt = __yt.cam();
+      const loads = yt.calls.filter(c=>c[0]==='loadVideoById' && c[1]===window.__failTarget).length;
+      const nudged = yt.calls.slice(n).some(c=>c[0]==='playVideo');
+      const failed = __receiver.state.failedCams.includes(window.__failTarget);
+      const notes = __receiver.log.filter(e=>e.type==='camError'||e.type==='musicFallback'||e.type==='stall').map(e=>({type:e.type, detail:e.detail}));
+      return {loads, nudged, failed, unavailHidden: document.querySelector('#unavailable').hidden, notes, state: yt.state, loaded: yt.getVideoLoadedFraction()};
+    }""", n_calls)
+    if not (snap["loads"] == 1 and not snap["nudged"] and snap["unavailHidden"] and not snap["failed"]):
+        print("never-playing dump:", snap)
     check("never playing: past the old 12s cutoff: still one load, no nudge, no message, not failed",
-          rx.evaluate(LOADS) == 1 and not rx.evaluate("(n)=>__yt.cam().calls.slice(n).some(c=>c[0]==='playVideo')", n_calls)
-          and not rx.is_visible("#unavailable") and not rx.evaluate("()=>__receiver.state.failedCams.includes(window.__failTarget)"))
+          snap["loads"] == 1 and not snap["nudged"] and snap["unavailHidden"] and not snap["failed"] and not rx.is_visible("#unavailable"))
     lc = rx.evaluate("""()=>{const e=document.querySelector('#loading'), m=document.querySelector('#loading-msg'), r=m.getBoundingClientRect(), cs=getComputedStyle(m);
       return {hidden:e.hidden, text:m.textContent, fs:parseFloat(cs.fontSize), color:cs.color, align:cs.textAlign, w:r.width>0}}""")
     check(f"never playing: the Loading card shows, large and centered ({lc})",

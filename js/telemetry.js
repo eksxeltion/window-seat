@@ -24,7 +24,7 @@ const EVENTS = new Set([
   "app_open", "local_playback_started", "local_playback_ended", "cam_shown", "mix_started", "command", "panel_opened",
   "cam_pool_changed", "pause_warning_shown", "pause_timeout_fired", "debug_mode_toggled", "telemetry_enabled",
   "player_error", "cam_failed", "cams_all_failed", "music_unavailable", "list_load",
-  "music_rebuild", "music_rebuild_failed", "cam_lost_after_music", // BL-27: cam first, music after (receiver only)
+  "music_rebuild", "music_rebuild_failed", "cam_lost_after_music", "music_fallback", // BL-27: cam first, music after (receiver only)
   "ssdai_experiment", // only receiver-ssdai.html (test app CEB296EE) sends it; docs/cast-ssdai-experiment.md
 ]);
 

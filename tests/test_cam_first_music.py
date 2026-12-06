@@ -1,6 +1,7 @@
-"""BL-27: cam first, music after (production receiver, build 2026-12-05.38). Docs: docs/cast-music-handoff.md.
-On the TV a live music YT.Player at the moment a cam loads stalls the (SSDAI) cam; a fresh music player created after
-the cam reached PLAYING coexists. The receiver cannot tell SSDAI cams apart, so every cam load tears the music down.
+"""BL-27 + BL-29: cam first, music after (production receiver, build 2026-12-06.39). Docs: docs/cast-music-handoff.md.
+On the TV a live music YT.Player at the moment a cam loads stalls a web-only (SSDAI) cam; a fresh music player created
+after the cam reached PLAYING coexists. Since BL-29 only web-only cams use the handoff, so this test seeds a saved list
+in which EVERY cam is web-only (cast column "web-only"); tests/test_bl29_music_scope.py covers regular cams.
   1. order: the first cam is PLAYING before the music player is created, which follows 2s (>= 1.8s) after it.
   2. a later cam load: the music fades out (monotonic setVolume ramp to 0 over about 1.5 to 2s), is destroyed BEFORE
      camPlayer.loadVideoById, no music player exists during the cam load, a new one appears after cam PLAYING + 2s.
@@ -24,6 +25,7 @@ from playwright.sync_api import sync_playwright
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 import telemetry_guard  # noqa: E402,F401  stubs PostHog and Sentry: tests never reach the real hosts
+from web_only_seed import seed  # noqa: E402
 
 base = sys.argv[1].split("?")[0].rstrip("/")
 if base.endswith(".html"):
@@ -85,6 +87,7 @@ def route(pg):
     with open(os.path.join(HERE, "fake_youtube.js")) as f:
         body = f.read() + RECORD
     pg.route("**/iframe_api", lambda r: r.fulfill(status=200, content_type="text/javascript", body=body))
+    pg.route("**/gviz/tq*", lambda r: r.abort())  # no live sheet: the seeded saved list is the list
 
 
 def wait_until(pg, js, ms=8000, arg=None):
@@ -98,6 +101,7 @@ def wait_until(pg, js, ms=8000, arg=None):
 
 events = []  # drained telemetry: the receiver keeps its pre-message buffer for 2 minutes only, so each part of this
 consumed = {}  # test uses its own page (under 2 minutes) and drains it before closing
+page_at = [0]  # start index of each receiver page in events (next_page appends after drain)
 
 
 def drain(pg):
@@ -156,16 +160,19 @@ with sync_playwright() as p:
     errs = []
     pg.on("pageerror", lambda e: errs.append(str(e)))
     route(pg)
+    seed(pg, base, "all")
     pg.goto(base + "/receiver.html?debug=1&telemetry=1")
 
     def next_page():
         """A fresh receiver page (own 2 minute telemetry buffer), music playing and settled."""
         global pg
         drain(pg)
+        page_at.append(len(events))
         pg.close()
         pg = b.new_page(viewport={"width": 1920, "height": 1080})
         pg.on("pageerror", lambda e: errs.append(str(e)))
         route(pg)
+        seed(pg, base, "all")
         pg.goto(base + "/receiver.html?debug=1&telemetry=1")
         wait_until(pg, "()=>__receiver.state.camId && __yt.music() && __yt.music().state===1", 14000)
         pg.wait_for_timeout(3300)
@@ -509,8 +516,15 @@ with sync_playwright() as p:
     r2 = [e for e in rebuilds if e["reason"] == "cam_playing" and e["resumed_s"] == 123]
     check("9: a rebuild reported the resumed position (123 s)", bool(r2))
     check("9: cam_ms and gap_ms are numbers for a cam_playing rebuild", all(isinstance(e["gap_ms"], int) and (e["cam_ms"] is None or isinstance(e["cam_ms"], int)) for e in rebuilds), rebuilds[:2])
-    cam_ids = [e["cam_id"] for e in rebuilds if e["reason"] in ("cam_playing", "start")]
-    check("9: never two cam_playing/start rebuilds in a row for one cam load", all(a != b for a, b in zip(cam_ids, cam_ids[1:])), cam_ids)
+    # Scope to one receiver page. evs() concatenates telemetry across next_page() refreshes, and a new
+    # page's first start rebuild can reuse the previous page's last cam id; that is not two rebuilds on one load.
+    cuts = page_at + [len(events)]
+    per_page_ok = True
+    for lo, hi in zip(cuts, cuts[1:]):
+        ids = [e["props"]["cam_id"] for e in events[lo:hi] if e["name"] == "music_rebuild" and e["props"]["reason"] in ("cam_playing", "start")]
+        if not all(x != y for x, y in zip(ids, ids[1:])):
+            per_page_ok = False
+    check("9: never two cam_playing/start rebuilds in a row for one cam load", per_page_ok, [(e["cam_id"][:4], e["reason"], e["cam_ms"], e["gap_ms"]) for e in rebuilds])
     started = evs("mix_started")
     check("9: mix_started fires per mix selection, not per rebuild (fewer than the rebuilds)", len(started) < len(rebuilds), [len(started), len(rebuilds)])
     check("9: mix_started: one per page start (4), one per phone mix pick (2) and ENDED next (1): 7, never one per rebuild", len(started) == 7, [e["mix_id"] for e in started])

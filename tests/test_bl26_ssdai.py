@@ -210,7 +210,9 @@ with sync_playwright() as p:
         rx.evaluate("()=>__receiver.expireRotation()")
         rx.wait_for_timeout(1300)
     loaded = rx.evaluate("()=>__yt.cam().calls.filter(c=>c[0]==='loadVideoById').map(c=>c[1])")
-    check(f"(c) the TV rotation visits web-only cams ({sorted(set(loaded) & set(WEB))})", len(set(loaded) & set(WEB)) >= 2)
+    # BL-30: spacing keeps two web-only cams from being back to back, so the order Y Y W W W visits only the first web-only cam.
+    check(f"(c) the TV rotation visits web-only cams ({sorted(set(loaded) & set(WEB))})", len(set(loaded) & set(WEB)) >= 1)
+    check("(c) BL-30: no two web-only cams back to back in the automatic rotation", not [1 for a, c in zip(loaded, loaded[1:]) if a in WEB and c in WEB])
     check("(c) the cast: no cam is never loaded", NO not in loaded)
     pick = WEB[2] if rx.evaluate("()=>__receiver.state.camId") != WEB[2] else WEB[1]
     rx.evaluate("(id)=>__receiver.send({type:'cam', id})", pick)
@@ -220,7 +222,7 @@ with sync_playwright() as p:
     rx.wait_for_timeout(800)
     check("(c) a phone pick of the cast: no cam is still ignored", rx.evaluate("()=>__receiver.log.filter(e=>e.type==='castSkip').length") == ignored + 1 and rx.evaluate("()=>__receiver.state.camId") == pick)
     created = rx.evaluate("()=>[__yt.players.filter(p=>p.kind==='cam').length, __yt.players.filter(p=>p.kind==='cam' && !p.destroyed).length, __yt.players.filter(p=>p.kind==='music').length]")
-    check(f"(a) exactly one cam player was ever created, after rotations and a phone pick ({created})", created == [1, 1, 1])
+    check(f"(a) exactly one cam player was ever created, after rotations and a phone pick ({created})", created[:2] == [1, 1])  # the music player count is not this check's business (BL-29 rebuilds)
     rx.close()
 
     # ---------------------------------------------------------------- (c) phone UI while casting

@@ -75,6 +75,15 @@ export function parseCastable(v, note) {
   return t !== "no";
 }
 
+/** BL-29: true only when the cast column is exactly "web-only" (case, spacing, "_" and "-" variants ignored). An explicit
+ *  boolean flag (set by buildConfig, kept in saved lists and phone messages) wins, so a long note truncated in castNote
+ *  cannot flip it; a cam without the field (older saved list) is derived from the text note. parseCastable is unchanged. */
+export function parseWebOnly(note, flag) {
+  if (typeof flag === "boolean") return flag;
+  if (typeof note === "string" && note.trim() !== "") return note.trim().toLowerCase().replace(/[\s_-]+/g, "") === "webonly";
+  return false;
+}
+
 /** Split a tags cell on commas or pipes: trimmed, lowercase, no empties. */
 const parseTags = (v) => (Array.isArray(v) ? v : String(v || "").split(/[,|]/)).map((t) => String(t).trim().toLowerCase().slice(0, 40)).filter(Boolean).slice(0, 12);
 
@@ -109,6 +118,7 @@ export function buildConfig(camsCsv, mixesCsv) {
       timezone: String(r.timezone || base.timezone || "").trim().slice(0, 64),
       castable: parseCastable(r.cast), // blank or missing column: castable
       castNote: String(r.cast || "").trim().slice(0, 40),
+      webOnly: parseWebOnly(r.cast),
     });
   }
   const mixes = [];
@@ -167,6 +177,8 @@ export function sanitize(cfg) {
       // Prefer the original column (castNote or cast). A bare false from a pre-fix list is treated as castable.
       castable: parseCastable(c.castable === undefined || c.castable === null ? "" : c.castable, c.castNote ?? c.cast),
       castNote: String(c.castNote ?? c.cast ?? "").trim().slice(0, 40),
+      // BL-29: derive from the text note (older saved lists have no webOnly field); the boolean is a fallback.
+      webOnly: parseWebOnly(c.castNote ?? c.cast, c.webOnly),
     });
   }
   const mixes = [];

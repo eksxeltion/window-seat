@@ -15,6 +15,7 @@ from playwright.sync_api import sync_playwright
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 import telemetry_guard  # noqa: E402,F401  stubs PostHog and Sentry: tests never reach the real hosts
+from web_only_seed import seed  # noqa: E402
 
 base = sys.argv[1].split("?")[0].rstrip("/")
 if base.endswith(".html"):
@@ -77,6 +78,9 @@ with sync_playwright() as p:
     pg.route("https://fonts.googleapis.com/**", lambda r: r.abort())
     pg.route("**/gviz/tq*", lambda r: r.abort())
     pg.on("pageerror", lambda e: logs.append(f"PAGEERROR: {e}"))
+    # BL-29: these cases cover the pending-load watchdog diag payload, not the music. Seed every cam web-only (the build .38
+    # music handoff path) so the regular-cam stall safety net (test_bl29_safety_net.py) does not retry and reshape the diag.
+    seed(pg, base, "all")
     pg.goto(base + "/receiver.html?debug=1&telemetry=1&camPatientMs=15000")
     pg.wait_for_function("()=>window.__receiver && __receiver.state.camId", timeout=15000)
     check("telemetry buffers (off, no phone message yet)", pg.evaluate("()=>__telemetry.state().on===false && __telemetry.state().receiver.bufferOpen"))
