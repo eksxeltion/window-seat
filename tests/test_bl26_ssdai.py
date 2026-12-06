@@ -123,7 +123,7 @@ with sync_playwright() as p:
     rjs = read("js/receiver.js")
     cam_fn = rjs[rjs.index("function createCamPlayer()"):rjs.index("/* ---------------------------------------------------------------- music */")]
     check("(b) createCamPlayer: host www.youtube.com, no nocookie, no origin", 'host: "https://www.youtube.com"' in cam_fn and "nocookie" not in cam_fn and "origin:" not in cam_fn)
-    mus_fn = rjs[rjs.index("function createMusicPlayer()"):]
+    mus_fn = rjs[rjs.index("function createMusicPlayer("):]  # BL-27: takes the rebuild plan
     mus_fn = mus_fn[:mus_fn.index("\n}\n")]
     check("(b) music player left as it was (youtube-nocookie, origin)", 'host: "https://www.youtube-nocookie.com"' in mus_fn and "origin: location.origin" in mus_fn)
     have = git("rev-parse", "--verify", "-q", "origin/main").returncode == 0
@@ -197,6 +197,8 @@ with sync_playwright() as p:
     rx.add_init_script(init)
     rx.goto(base + "/receiver.html?debug=1")
     check("(c) receiver up on the fixture list", wait_until(rx, "()=>window.__receiver && __receiver.state.camId && __yt.cam().state===1", 15000))
+    # BL-27: the music player is created about 2s after the first cam is PLAYING.
+    wait_until(rx, "()=>!!__yt.music()", 8000)
     opts = rx.evaluate("()=>({host:__yt.cam().opts.host, pv:__yt.cam().opts.playerVars, mhost:__yt.music().opts.host})")
     check(f"(a) cam player host is https://www.youtube.com ({opts['host']})", opts["host"] == "https://www.youtube.com")
     check(f"(a) cam playerVars carry no origin ({opts['pv']})", "origin" not in opts["pv"] and opts["pv"].get("autoplay") == 1)

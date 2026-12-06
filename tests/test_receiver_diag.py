@@ -116,6 +116,8 @@ with sync_playwright() as p:
     check("(a) camDiag in the debug log", len(diag_log) == 1 and diag_log[0].get("diag_v") == 1 and diag_log[0].get("why") == "load timeout")
 
     # (b) an ad: PLAYING for another video id is waited out too, flagged ad_suspected, and times out at the patience limit
+    # BL-27: the automatic skip now starts with the music fade-out, so wait for its load before asking for the next cam.
+    pg.wait_for_function("(id)=>__yt.cam().vid!==id", arg=stuck, timeout=15000)
     pg.wait_for_timeout(1500)  # the automatic skip after (a) settles
     n0 = mark()
     pg.evaluate("(id)=>__receiver.send({type:'cam', id})", ad)
@@ -134,6 +136,7 @@ with sync_playwright() as p:
     check(f"(b) states has BUFFERING before PLAYING ({f.get('states')})", 0 <= i_buf < i_play)
 
     # (c) an error for another video id during the pending load: kept for the trace, the cam is not failed early
+    pg.wait_for_function("()=>__yt.cam().vid!=='AdVideo0001'", timeout=15000)  # BL-27: the skip after (b) loads after the fade-out
     pg.wait_for_timeout(1500)
     n0 = mark()
     pg.evaluate("(id)=>__receiver.send({type:'cam', id})", errd)

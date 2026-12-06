@@ -10,7 +10,7 @@ import { applyConfig, refreshFromSheet, listInfo } from "./config.js";
 import { camLocalTime, placeLine, rotationPool } from "./localtime.js";
 import { initTelemetry, capture, captureError, receiverTelemetryMessage, flushTelemetry, telemetryActive } from "./telemetry.js";
 
-export const BUILD = "2026-12-02.37"; // shown on the TV; bump on every receiver change
+export const BUILD = "2026-12-05.38"; // shown on the TV; bump on every receiver change
 const NAMESPACE = "urn:x-cast:com.windowseat";
 const CAF_URL = "https://www.gstatic.com/cast/sdk/libs/caf_receiver/v3/cast_receiver_framework.js";
 const YT_URL = "https://www.youtube.com/iframe_api";
@@ -228,7 +228,7 @@ function renderStrip() {
     `build ${BUILD} | app ${dbg.appId} | list ${listInfo.source} ${listInfo.cams}/${listInfo.mixes}`,
     `${caf} | listener ${dbg.listener} | senders ${dbg.senders} | ns windowseat STRING | ready-ns ${dbg.readyNs} | appstate ${dbg.appState}`,
     `rx ${dbg.rx} | tx ${dbg.tx} | last in: ${dbg.lastIn} | last reply: ${out}`,
-    `cam ${s.camId || "-"} | mix ${s.mixId || "-"} | pause timer ${pauseText()}${PAUSE_OVERRIDE ? ` | override warn ${mmss(pt.warnMs)} end ${mmss(pt.endMs)}` : ""}`,
+    `cam ${s.camId || "-"} | mix ${s.mixId || "-"} | music: rebuilt ${musicStats.rebuilds} x, gap ${(musicStats.lastGapMs / 1000).toFixed(1)}s | pause timer ${pauseText()}${PAUSE_OVERRIDE ? ` | override warn ${mmss(pt.warnMs)} end ${mmss(pt.endMs)}` : ""}`,
   ];
   if (ev) lines.push(`ev ${ev.t} ${ev.text}${ev.n ? ` x${ev.n}` : ""}`);
   if (dbg.error) lines.push(`error: ${dbg.error}`);
@@ -640,6 +640,7 @@ function idleNoCastable() {
   showLoading(false);
   showUnavailable(true, ALL_UNAVAILABLE_TEXT);
   retryTimer = setTimeout(() => loadNextCastable("retry", s.camId), RETRY_ALL_FAILED_MS);
+  musicNoCamLoading();
 }
 
 /** Load the next castable cam after fromId, or rest on the night field when there is none. */
@@ -695,16 +696,26 @@ function beginLoad(camId, reason = "rotate", origin = reason) {
   stall = null;
   showLoading(false);
   fadeTo(true);
+  // BL-27: cam first, music after. A newer cam load cancels the previous cycle's rebuild and fades; the music fades out
+  // while the blackout comes up, and camPlayer.loadVideoById only runs once the music player is destroyed (the fade
+  // takes MUSIC_FADE_OUT_MS, so the load starts at most about 2s after this call; no wait when no music is playing).
+  musicCycleCancel();
+  musicTeardownStart();
   setTimeout(() => {
     if (my !== token) return;
-    pending.loading = true;
-    pending.startedAt = Date.now();
-    pending.lastPatientAt = pending.startedAt;
-    pending.mediaAt = pending.startedAt;
-    camMute();
-    trace.at = Date.now();
-    quietly(() => camPlayer.loadVideoById(camId));
-    camMute();
+    whenMusicGone(() => {
+      if (my !== token) return;
+      pending.loading = true;
+      pending.startedAt = Date.now();
+      pending.lastPatientAt = pending.startedAt;
+      pending.mediaAt = pending.startedAt;
+      camMute();
+      trace.at = Date.now();
+      camCycle = { camId, loadAt: trace.at, playedAt: 0 };
+      musicArmFallback(reason);
+      quietly(() => camPlayer.loadVideoById(camId));
+      camMute();
+    });
   }, s.camId ? FADE_MS : 0);
 }
 
@@ -735,6 +746,7 @@ function commitPending() {
   s.camId = cam.id;
   pending = null;
   stall = null;
+  musicOnCamPlaying();
   nextSwapAt = Date.now() + s.interval * 1000;
   if (s.paused) {
     // Changed cam while paused: show its first frame, then hold it (no autoplay).
@@ -807,6 +819,7 @@ function failCam(camId, why) {
     awaitingRetry = true;
     fadeTo(true);
     retryTimer = setTimeout(() => loadNextCastable("retry", s.camId), RETRY_ALL_FAILED_MS);
+    musicNoCamLoading();
   }
   broadcast();
 }
@@ -866,15 +879,21 @@ function onCamError(e) {
         note("err5Retry", { camId, ms: sinceLoad() });
         setTimeout(() => {
           if (pending !== mine || mine.err5 !== 1) return;
-          mine.err5 = 2;
-          // The reload is a fresh attempt: it gets its own CAM_NO_MEDIA_MS no-media clock (the 60s cap still counts
-          // from the first load). mediaSeen stays: a stream that already showed media keeps the patient ceiling.
-          mine.mediaAt = Date.now();
-          mine.noMedia = false;
-          mine.t0 = undefined;
-          camMute();
-          quietly(() => camPlayer.loadVideoById(camId));
-          camMute();
+          // BL-27: a music player the fallback rebuilt while this cam was still pending goes first (fade out, destroy),
+          // so the reload never runs next to a live music player. err5 stays 1 meanwhile (the watchdog keeps waiting).
+          whenMusicGone(() => {
+            if (pending !== mine || mine.err5 !== 1) return;
+            mine.err5 = 2;
+            // The reload is a fresh attempt: it gets its own CAM_NO_MEDIA_MS no-media clock (the 60s cap still counts
+            // from the first load). mediaSeen stays: a stream that already showed media keeps the patient ceiling.
+            mine.mediaAt = Date.now();
+            mine.noMedia = false;
+            mine.t0 = undefined;
+            camMute();
+            musicArmFallback("retry");
+            quietly(() => camPlayer.loadVideoById(camId));
+            camMute();
+          });
         }, ERR5_RETRY_MS);
         return;
       }
@@ -977,6 +996,7 @@ function pendingTick(now) {
 function camTick() {
   if (!camReady || awaitingRetry) return;
   const now = Date.now();
+  lostTick(now);
   if (pending) {
     pendingTick(now);
     return;
@@ -1032,10 +1052,42 @@ function createCamPlayer() {
 
 /* ---------------------------------------------------------------- music */
 
+/* BL-27: cam first, music after. On the TV (TV-tested, docs/cast-music-handoff.md) any live music YT.Player at the
+   moment a server-stitched (SSDAI) cam loads makes that cam stall, even when the music is paused, muted or tiny; a
+   FRESH music player created after the cam reached PLAYING coexists with it. The receiver cannot tell SSDAI cams from
+   other cams (the sheet's "web-only" value is informational and parseCastable folds it into castable), so the handoff
+   applies to EVERY cam load. Cost: a gap of several seconds of music per rotation, softened by a fade out and in.
+   Per cam load (beginLoad): fade the mix out (setVolume ramp), save mix, position, then destroy the player BEFORE
+   camPlayer.loadVideoById; once the cam is PLAYING (+ MUSIC_SETTLE_MS), or MUSIC_FALLBACK_MS after the cam load when it
+   never plays, create a fresh player at the saved position and fade it in. The first cam at start follows the same
+   order (the music player does not exist before it). While the player is gone (the gap) the state s and the phone
+   keep working: commands update s and take effect on the rebuilt player. */
+const MUSIC_SETTLE_MS = 2000; // cam PLAYING this long before the fresh music player is created
+const MUSIC_FALLBACK_MS = 10000; // cam load issued this long ago and still not PLAYING: rebuild the music anyway
+const MUSIC_FADE_OUT_MS = 1700; // ramp down before destroy, in step with the 400ms blackout and the cam swap
+const MUSIC_FADE_IN_MS = 2500; // ramp up on the rebuilt player
+const MUSIC_FADE_STEP_MS = 125;
+const MUSIC_PLAY_WAIT_MS = 8000; // a fresh player not PLAYING after this long: destroy it and try once more
+const MUSIC_LOST_WATCH_MS = 60000; // cam_lost_after_music looks at the cam this long after a rebuild
+const MUSIC_LOST_DEAD_MS = 6000; // cam not PLAYING, or its playhead frozen, this long = lost
+
 let musicPlayer = null;
 let musicReady = false;
 let musicErrors = 0;
 let musicRetryTimer = 0;
+let musicHeld = null; // { mixId, pos, valid } saved when the teardown starts; valid = the mix was not changed since
+let musicPlan = null; // the attempt in flight: { pos, played, errored, fadeIn, attempt, reason }
+let musicOut = null; // fade-out in progress: { timer, waiters }
+let musicInTimer = 0; // fade-in ramp
+let musicSettleTimer = 0;
+let musicFallbackTimer = 0;
+let musicWatchTimer = 0; // the fresh player must reach PLAYING
+let musicChainAt = 0; // fallback deadline shared by a chain of failed cams (skip), so music is not left dead
+let musicGapAt = Date.now();
+let musicEver = false; // a music player was created at least once
+const musicStats = { rebuilds: 0, lastGapMs: 0 };
+let camCycle = null; // { camId, loadAt, playedAt } of the cam load in flight or on screen
+let lostWatch = null; // cam_lost_after_music
 
 function showMixTitle() {
   const mix = mixById(s.mixId);
@@ -1051,9 +1103,15 @@ function playMix(id) {
   mixStart = { mixId: id, userChoice: mixChoice };
   mixChoice = false;
   if (musicReady) {
+    if (musicPlan) musicPlan.pos = 0; // a retry of this player starts the new mix at its beginning, not the old offset
+    cancelFadeIn();
     applyAudio();
     // Every mix starts at its beginning, never partway (a pick from the phone, shuffle, or the next in order).
     quietly(() => musicPlayer.loadVideoById({ videoId: id, startSeconds: 0 }));
+  } else {
+    // In the gap (or before the fresh player is ready): the rebuilt player starts this mix at its beginning.
+    if (musicHeld) musicHeld.valid = false;
+    if (musicPlan) musicPlan.pos = 0;
   }
   broadcast();
 }
@@ -1074,6 +1132,7 @@ function onMusicState(e) {
   if (e.data === YS.PLAYING) {
     musicErrors = 0;
     clearTimeout(musicRetryTimer);
+    // mix_started fires once per mix selection (mixStart), never again for a rebuild of the same mix.
     if (mixStart && mixStart.mixId === s.mixId) {
       capture("mix_started", { mix_id: s.mixId, shuffle: s.shuffle, user_choice: mixStart.userChoice, mode: "cast" });
       mixStart = null;
@@ -1100,26 +1159,308 @@ function onMusicError(e) {
   nextMix();
 }
 
-function createMusicPlayer() {
-  musicPlayer = new window.YT.Player("music-player", {
-    host: "https://www.youtube-nocookie.com",
-    width: 356,
-    height: 200,
-    playerVars: { autoplay: 1, controls: 0, disablekb: 1, fs: 0, iv_load_policy: 3, modestbranding: 1, rel: 0, playsinline: 1, origin: location.origin },
-    events: {
-      onReady: () => {
-        musicReady = true;
-        if (s.paused) {
-          // Paused from the phone before the player was ready: load the mix without starting it.
-          applyAudio();
-          mixStart = { mixId: s.mixId, userChoice: false };
-          quietly(() => musicPlayer.cueVideoById({ videoId: s.mixId, startSeconds: 0 }));
-        } else playMix(s.mixId);
-      },
-      onStateChange: onMusicState,
-      onError: onMusicError,
-    },
+/* The placeholder div is consumed by YT.Player (and removed again by destroy), so a fresh player needs a fresh div. */
+function ensureMusicHost() {
+  if ($("music-player")) return;
+  const frame = $("music-frame");
+  if (!frame) return;
+  const el = document.createElement("div");
+  el.id = "music-player";
+  frame.append(el);
+}
+
+/** Playhead of a player that is playing s.mixId (floor, clamped inside the video), else 0. */
+function readMusicPos(me) {
+  const vid = quietly(() => me.getVideoData().video_id);
+  const st = quietly(() => me.getPlayerState());
+  const t = quietly(() => me.getCurrentTime());
+  if (vid !== s.mixId || st === YS.UNSTARTED || !Number.isFinite(t) || t <= 0) return 0;
+  const d = quietly(() => me.getDuration());
+  const max = Number.isFinite(d) && d > 0 ? Math.max(0, d - 5) : Infinity;
+  return Math.max(0, Math.floor(Math.min(t, max)));
+}
+
+function cancelFadeIn() {
+  clearInterval(musicInTimer);
+  musicInTimer = 0;
+  if (musicPlan) musicPlan.fadeIn = false;
+}
+
+/** Ramp the fresh player from 0 to the current s.volume. A phone volume or mute change, a pause, a mix change or a
+ *  newer cam load cancels it (the change applies directly). Ends exactly at s.volume. */
+function startFadeIn() {
+  cancelFadeIn();
+  const me = musicPlayer;
+  if (!me || !musicReady) return;
+  if (s.paused || s.muted || s.volume <= 0) return applyAudio();
+  const target = s.volume;
+  const steps = Math.max(1, Math.round(MUSIC_FADE_IN_MS / MUSIC_FADE_STEP_MS));
+  let i = 0;
+  musicInTimer = setInterval(() => {
+    if (musicPlayer !== me || s.volume !== target || s.muted || s.paused) return cancelFadeIn();
+    i++;
+    if (i >= steps) {
+      cancelFadeIn();
+      applyAudio();
+    } else quietly(() => me.setVolume(Math.round((target * i) / steps)));
+  }, MUSIC_FADE_STEP_MS);
+}
+
+function clearMusicTimers() {
+  clearTimeout(musicSettleTimer);
+  clearTimeout(musicFallbackTimer);
+  clearTimeout(musicWatchTimer);
+  musicSettleTimer = musicFallbackTimer = musicWatchTimer = 0;
+}
+
+/** Destroy the music player now (no ramp). hold: this is a teardown for a cam load (save the position, start the gap);
+ *  false: a failed fresh attempt being replaced. Runs whoever waits for the player to be gone. */
+function musicDestroy(hold = true) {
+  const me = musicPlayer;
+  if (!me) return;
+  const waiters = musicOut ? musicOut.waiters : [];
+  if (musicOut) clearInterval(musicOut.timer);
+  musicOut = null;
+  cancelFadeIn();
+  clearTimeout(musicWatchTimer);
+  if (hold && musicHeld && musicHeld.valid && !musicHeld.fixed) musicHeld.pos = readMusicPos(me);
+  musicPlayer = null; // first: callbacks of the old player are ignored from here on (identity guard)
+  musicReady = false;
+  musicPlan = null;
+  quietly(() => me.destroy());
+  const el = $("music-player");
+  if (el && el.tagName === "IFRAME") quietly(() => el.remove()); // a destroy that left its iframe behind
+  if (hold) musicGapAt = Date.now();
+  note("musicDestroyed", { hold });
+  for (const f of waiters) quietly(f);
+  // Torn down for a load that was dropped meanwhile (pin): nothing else will bring the music back.
+  if (hold && !pending) musicScheduleRebuild(awaitingRetry ? "fallback" : "cam_playing", awaitingRetry ? 500 : MUSIC_SETTLE_MS);
+}
+
+/** Start taking the music away for a cam load: ramp down when it is audible, destroy at once otherwise. */
+function musicTeardownStart() {
+  const me = musicPlayer;
+  if (!me || musicOut) return;
+  clearTimeout(musicSettleTimer);
+  clearTimeout(musicFallbackTimer);
+  clearTimeout(musicWatchTimer);
+  const vol = quietly(() => me.getVolume());
+  const audible = musicReady && quietly(() => me.getPlayerState()) === YS.PLAYING && !s.paused && !s.muted && s.volume > 0 && Number.isFinite(vol) && vol > 0;
+  cancelFadeIn();
+  // A replacement that never played has no playhead worth reading: keep the position it was created with (a mix
+  // change since then already zeroed it).
+  const fixed = !!musicPlan && !musicPlan.played;
+  musicHeld = { mixId: s.mixId, pos: fixed ? musicPlan.pos : 0, valid: true, fixed };
+  musicReady = false; // the gap starts now: commands only update s, the rebuilt player applies them
+  musicPlan = null;
+  if (!audible) return musicDestroy(true);
+  const steps = Math.max(1, Math.round(MUSIC_FADE_OUT_MS / MUSIC_FADE_STEP_MS));
+  let i = 0;
+  const out = { timer: 0, waiters: [] };
+  out.timer = setInterval(() => {
+    if (musicPlayer !== me || musicOut !== out) return clearInterval(out.timer);
+    i++;
+    quietly(() => me.setVolume(i >= steps ? 0 : Math.round((vol * (steps - i)) / steps)));
+    if (i >= steps) musicDestroy(true);
+  }, MUSIC_FADE_STEP_MS);
+  musicOut = out;
+}
+
+/** cb runs once no music player exists (at once when none does). */
+function whenMusicGone(cb) {
+  if (!musicPlayer) return cb();
+  musicTeardownStart();
+  if (!musicPlayer) return cb();
+  if (musicOut) musicOut.waiters.push(cb);
+}
+
+function musicScheduleRebuild(reason, ms) {
+  clearTimeout(musicSettleTimer);
+  musicSettleTimer = setTimeout(() => musicRebuild(reason), ms);
+}
+
+/** One cam load is starting: drop the previous cycle's rebuild timers and fades (the player teardown continues). */
+function musicCycleCancel() {
+  clearMusicTimers();
+  cancelFadeIn();
+  lostWatch = null;
+}
+
+function captureRebuild(reason, plan) {
+  const cam = camCycle;
+  capture("music_rebuild", {
+    reason,
+    gap_ms: Math.max(0, Date.now() - musicGapAt),
+    resumed_s: Math.round(plan.pos),
+    mix_id: s.mixId,
+    cam_id: cam ? cam.camId : undefined,
+    cam_ms: cam && cam.playedAt ? cam.playedAt - cam.loadAt : null,
+    mode: "cast",
   });
+}
+
+/** Create the fresh music player (once per cam load, plus one retry). */
+function musicRebuild(reason) {
+  clearMusicTimers();
+  musicChainAt = 0;
+  if (musicPlayer || musicOut || !window.YT || !window.YT.Player) return;
+  const held = musicHeld;
+  musicHeld = null;
+  const pos = held && held.valid && held.mixId === s.mixId ? Math.max(0, Math.floor(held.pos)) : 0;
+  const first = !musicEver; // the very first music player of this receiver
+  const why = reason === "cam_playing" && first ? "start" : reason;
+  musicEver = true;
+  musicStats.rebuilds++;
+  musicStats.lastGapMs = Math.max(0, Date.now() - musicGapAt);
+  const plan = { pos, played: false, errored: false, fadeIn: false, attempt: 1, reason: why, first };
+  captureRebuild(why, plan);
+  renderStrip();
+  createMusicPlayer(plan);
+  startLostWatch();
+}
+
+/** The player is fading out for a cam load and the phone has picked another mix since: its callbacks (a late ENDED or
+ *  PLAYING) are about the old selection and must not advance or consume the new one. */
+const outgoingChanged = () => !!musicOut && !!musicHeld && musicHeld.mixId !== s.mixId;
+
+function createMusicPlayer(plan) {
+  ensureMusicHost();
+  let me = null;
+  const mine = () => !!me && musicPlayer === me;
+  musicPlan = plan;
+  musicReady = false;
+  try {
+    me = new window.YT.Player("music-player", {
+      host: "https://www.youtube-nocookie.com",
+      width: 356,
+      height: 200,
+      playerVars: { autoplay: 1, controls: 0, disablekb: 1, fs: 0, iv_load_policy: 3, modestbranding: 1, rel: 0, playsinline: 1, origin: location.origin },
+      events: {
+        onReady: () => {
+          if (!mine()) return;
+          musicReady = true;
+          onMusicReady(plan);
+        },
+        onStateChange: (e) => {
+          if (!mine() || outgoingChanged()) return; // a destroyed or replaced player never touches the state
+          if (e.data === YS.PLAYING) {
+            plan.played = true;
+            if (plan.fadeIn) {
+              plan.fadeIn = false;
+              startFadeIn();
+            }
+          }
+          onMusicState(e);
+        },
+        onError: (e) => {
+          if (!mine() || outgoingChanged()) return;
+          plan.errored = true;
+          onMusicError(e);
+        },
+      },
+    });
+  } catch {
+    me = null;
+  }
+  musicPlayer = me;
+  clearTimeout(musicWatchTimer);
+  musicWatchTimer = setTimeout(() => musicAttemptCheck(plan, me), MUSIC_PLAY_WAIT_MS);
+  if (!me) musicAttemptCheck(plan, me);
+}
+
+/** Ready: silent first (volume 0 before any load), then the saved mix at the saved position. */
+function onMusicReady(plan) {
+  const me = musicPlayer;
+  quietly(() => me.setVolume(0));
+  if (s.muted || s.volume === 0) quietly(() => me.mute());
+  else quietly(() => me.unMute());
+  // Only the first player ever counts the mix as started; a rebuild of the same mix never re-arms mix_started.
+  if (plan.first && !mixStart) mixStart = { mixId: s.mixId, userChoice: false };
+  const video = { videoId: s.mixId, startSeconds: plan.pos };
+  if (s.paused) {
+    // Paused feed: cue at the position and stay paused (no autoplay); the volume is set for the later resume.
+    applyAudio();
+    quietly(() => me.cueVideoById(video));
+    return;
+  }
+  quietly(() => me.loadVideoById(video));
+  if (s.muted || s.volume === 0) applyAudio();
+  else plan.fadeIn = true; // the ramp starts at the first PLAYING and ends at s.volume
+}
+
+/** The fresh player did not reach PLAYING: destroy it and retry once, then continue without music for this cam. */
+function musicAttemptCheck(plan, me) {
+  if (me && musicPlayer !== me) return;
+  if (me && (plan.played || plan.errored || (s.paused && musicReady))) return; // working, handled by the error logic, or cued on purpose
+  musicDestroy(false);
+  const cam = camCycle;
+  if (plan.attempt < 2 && window.YT && window.YT.Player) {
+    const next = { pos: plan.pos, played: false, errored: false, fadeIn: false, attempt: 2, reason: "retry", first: plan.first };
+    captureRebuild("retry", next);
+    note("musicRetry", { mixId: s.mixId });
+    createMusicPlayer(next);
+    return;
+  }
+  capture("music_rebuild_failed", { cam_id: cam ? cam.camId : undefined, mix_id: s.mixId, attempts: plan.attempt, mode: "cast" });
+  note("musicRebuildFailed", { mixId: s.mixId });
+  musicPlan = null;
+  renderStrip();
+}
+
+/** The cam reached PLAYING: its music follows after the settle time. */
+function musicOnCamPlaying() {
+  if (camCycle) camCycle.playedAt = Date.now();
+  clearTimeout(musicFallbackTimer);
+  musicChainAt = 0;
+  if (!musicPlayer && !musicOut) musicScheduleRebuild("cam_playing", MUSIC_SETTLE_MS);
+}
+
+/** The cam load was issued: if it never reaches PLAYING the music comes back MUSIC_FALLBACK_MS later. A chain of
+ *  skipped (failed) cams shares one deadline, so the music is not held back for as long as cams keep failing. */
+function musicArmFallback(reason) {
+  const now = Date.now();
+  if (!(reason === "skip" && musicChainAt)) musicChainAt = now + MUSIC_FALLBACK_MS;
+  clearTimeout(musicFallbackTimer);
+  musicFallbackTimer = setTimeout(() => musicRebuild("fallback"), Math.max(0, musicChainAt - now));
+}
+
+/** No cam is loading and none will (all failed, nothing castable): the music must not stay gone. */
+function musicNoCamLoading() {
+  if (!musicPlayer && !musicOut) musicScheduleRebuild("fallback", 500);
+}
+
+/** cam_lost_after_music: the cam that was PLAYING stops being alive within a minute after a rebuild (once per cam). */
+function startLostWatch() {
+  lostWatch = camCycle && camCycle.playedAt ? { camId: camCycle.camId, mixId: s.mixId, joinAt: Date.now(), badSince: 0, lastT: undefined, lastMove: Date.now(), moved: false } : null;
+}
+function lostTick(now) {
+  const w = lostWatch;
+  if (!w) return;
+  if (pending || s.camId !== w.camId || now - w.joinAt > MUSIC_LOST_WATCH_MS) {
+    lostWatch = null;
+    return;
+  }
+  if (s.paused) {
+    w.badSince = 0;
+    w.lastMove = now;
+    return;
+  }
+  const st = quietly(() => camPlayer.getPlayerState());
+  const t = fin(quietly(() => camPlayer.getCurrentTime()));
+  if (t !== undefined) {
+    if (w.lastT !== undefined && Math.abs(t - w.lastT) > 0.05) {
+      w.moved = true; // the playhead has been seen moving: only then can "frozen" mean anything
+      w.lastMove = now;
+    }
+    w.lastT = t;
+  }
+  const frozen = w.moved && now - w.lastMove >= MUSIC_LOST_DEAD_MS;
+  if (st === YS.PLAYING) w.badSince = 0;
+  else if (!w.badSince) w.badSince = now;
+  if (frozen || (w.badSince && now - w.badSince >= MUSIC_LOST_DEAD_MS)) {
+    capture("cam_lost_after_music", { cam_id: w.camId, mix_id: w.mixId, ms_after_rebuild: now - w.joinAt, mode: "cast" });
+    lostWatch = null;
+  }
 }
 
 /* ---------------------------------------------------------------- commands */
@@ -1129,12 +1470,13 @@ function setVolume(v) {
   if (!Number.isFinite(n)) return;
   s.volume = Math.min(100, Math.max(0, Math.round(n)));
   if (s.volume > 0) s.muted = false;
+  cancelFadeIn(); // a phone volume change wins over a running fade-in
   applyAudio();
   note("volume", { value: s.volume });
 }
 
 function applyAudio() {
-  if (!musicReady) return;
+  if (!musicReady) return; // the gap, or the player is not ready: the rebuilt player applies s when it is
   quietly(() => musicPlayer.setVolume(s.volume));
   if (s.muted || s.volume === 0) quietly(() => musicPlayer.mute());
   else quietly(() => musicPlayer.unMute());
@@ -1160,7 +1502,11 @@ function setPaused(on, { music = true } = {}) {
   pausedSince = s.paused ? Date.now() : 0;
   if (s.paused) {
     clearTimeout(musicRetryTimer); // a paused player must not be restarted by an error retry
-    if (music && musicReady) quietly(() => musicPlayer.pauseVideo());
+    cancelFadeIn(); // a pause cancels a running fade-in; the volume is set so the later resume is not silent
+    if (music && musicReady) {
+      applyAudio();
+      quietly(() => musicPlayer.pauseVideo());
+    }
     if (!was) pausedRemaining = Math.max(0, nextSwapAt - Date.now());
     stall = null;
     if (camReady && s.camId && !pending) {
@@ -1171,7 +1517,7 @@ function setPaused(on, { music = true } = {}) {
     if (music && musicReady) {
       const st = quietly(() => musicPlayer.getPlayerState());
       if (st === YS.PAUSED || st === YS.CUED) quietly(() => musicPlayer.playVideo()); // continue where it stopped
-      else playMix(s.mixId); // nothing loaded (or it failed): start the mix again
+      else if (st !== YS.BUFFERING && st !== YS.PLAYING) playMix(s.mixId); // nothing loaded (or it failed): start the mix again
     }
     if (was) nextSwapAt = Date.now() + pausedRemaining;
     stall = null;
@@ -1236,6 +1582,8 @@ function handle(raw, senderId) {
           token++;
           pending = null;
           fadeTo(false);
+          // The dropped rotation had already taken the music away: it comes back after the settle time.
+          if (!musicPlayer && !musicOut) musicScheduleRebuild("cam_playing", MUSIC_SETTLE_MS);
         }
       }
       if (!s.pinned) {
@@ -1278,6 +1626,7 @@ function handle(raw, senderId) {
       break;
     case "mute":
       s.muted = !!cmd.value;
+      cancelFadeIn();
       applyAudio();
       if (!quiet) flash(s.muted ? "Music muted" : `Music on, volume ${s.volume}`);
       break;
@@ -1553,7 +1902,9 @@ function startYouTube() {
   window.onYouTubeIframeAPIReady = () => {
     if (typeof previous === "function") quietly(previous);
     createCamPlayer();
-    createMusicPlayer();
+    // Cam first: the music player is created after the first cam is PLAYING (see musicOnCamPlaying), or here after the
+    // fallback time when no cam ever gets loaded.
+    musicArmFallback("start");
   };
   if (window.YT && window.YT.Player) window.onYouTubeIframeAPIReady();
   else loadScript(YT_URL).catch(() => note("ytLoadFailed"));

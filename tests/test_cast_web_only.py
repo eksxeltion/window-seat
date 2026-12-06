@@ -155,6 +155,8 @@ with sync_playwright() as p:
     rx.wait_for_timeout(1800)
     check("(2) pool of only web-only cams: rotation falls back to castable cams", rx.evaluate("()=>__receiver.state.camId") in ok_ids and not any(i in web for i in rx.evaluate(LOADED)))
     # The phone asks for a web-only cam: ignored quietly.
+    # BL-27: a rotation now starts with the music fade-out, so let the swap above settle (blackout off) first.
+    rx.wait_for_function("()=>!document.querySelector('#blackout').classList.contains('on')", timeout=15000)
     before = rx.evaluate("()=>__receiver.state.camId")
     n0 = rx.evaluate("()=>__yt.cam().calls.length")
     rx.evaluate("(id)=>__receiver.send({type:'cam', id})", web[0])
