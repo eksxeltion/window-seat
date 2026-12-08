@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Window Seat Receiver (BL-27 experiment)</title>
+  <meta name="color-scheme" content="dark">
+  <!-- BL-27 TV variant experiment (docs/cast-bl27-experiment.md). For the test Cast app CEB296EE only; the production
+       receiver is receiver.html and is not touched by this page. Same referrer meta as the other receivers; no
+       vercel.json rule is needed for this page. -->
+  <meta name="referrer" content="strict-origin-when-cross-origin">
+  <meta http-equiv="Cache-Control" content="no-cache">
+  <link rel="stylesheet" href="css/receiver-bl27.css?v=2026-12-05.bl27r2">
+  <!-- The Cast receiver framework is injected by js/receiver-bl27.js (skipped with ?debug=1). -->
+  <script type="module" src="js/receiver-bl27.js?v=2026-12-05.bl27r2"></script>
+</head>
+<body>
+  <video id="keepalive" loop muted autoplay playsinline style="position:fixed;width:1px;height:1px;opacity:0;pointer-events:none"></video>
+  <!-- The cam player (a fresh div per player) and, in the variants with music, the music player in its own small box. -->
+  <div id="cam"></div>
+  <div id="music"></div>
+  <div id="bl-strip" role="status" aria-live="polite">
+    <div id="bl-verdict" class="v-loading">LOADING</div>
+    <div id="bl-lines"></div>
+    <div id="bl-summary" hidden></div>
+  </div>
+</body>
+</html>
