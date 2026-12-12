@@ -171,6 +171,8 @@ const castableById = (id) => isCastable(camById(id));
    the rotation spacing. js/config.js sets cam.webOnly from the sheet's cast column; a stored or phone cam without the
    field is derived from castNote here. Built-in cams are regular. */
 const isWebOnlyCam = (c) => !!c && parseWebOnly(c.castNote ?? c.cast, c.webOnly);
+/* A cam queued before the player was ready only counts when it belongs to the active video mode (a live cam in Train mode would never rotate away). */
+const wantedFitsMode = (id) => (trainActive() ? !!trainRow(id) : !!CAMS.find((c) => c.id === id));
 const mixById = (id) => mixList().find((m) => m.id === id) || null;
 
 /* BL-32: apply the phone's Cam view live: one attribute on <html> that css/receiver.css reads. "whole" is also the state
@@ -474,6 +476,7 @@ let stall = null; // { at, nudged } while the visible cam is not PLAYING
 let retryTimer = 0;
 let rotateReason = "start";
 let rotateOrigin = "start"; // what started the current swap; a failed candidate's fallback keeps it
+let deferredSeekId = null; // a recording of unknown length loaded while paused: its random start is applied on resume
 let wantedCam = null; // camera requested before the YouTube player was ready
 let awaitingRetry = false; // all cams failed: camTick stays idle until the retry timer fires
 let noCastableIdle = false; // resting because no cam in the list is castable (a new list looks again at once)
@@ -859,7 +862,8 @@ function commitPending() {
     const d = quietly(() => camPlayer.getDuration());
     const at = typeof d === "number" && d > 0 ? startSeconds(d / 60) : 0;
     if (at > 0) quietly(() => camPlayer.seekTo(at, true));
-  }
+  } else if (row && !row.durationMin && s.paused) deferredSeekId = cam.id; // loaded while paused: seek on resume
+  else deferredSeekId = null;
   setCaption(cam);
   showLowerThird();
   fadeTo(false);
@@ -1160,7 +1164,7 @@ function createCamPlayer() {
         camReady = true;
         camMute();
         const list = pool();
-        const wanted = wantedCam && castableById(wantedCam) ? wantedCam : null;
+        const wanted = wantedCam && castableById(wantedCam) && wantedFitsMode(wantedCam) ? wantedCam : null;
         const first = wanted || (list[Math.floor(Math.random() * list.length)] || {}).id;
         if (first) beginLoad(first, wanted ? "cam" : "start");
         else idleNoCastable();
@@ -1587,7 +1591,7 @@ function musicSafetyNet(mine, why) {
     camCycle = { camId: mine.camId, loadAt: now, playedAt: 0, settleMs: MUSIC_SETTLE_MS };
     camMute();
     musicArmFallback("retry");
-    quietly(() => camPlayer.loadVideoById(mine.camId));
+    loadCam(mine.camId, mine.start); // a recording keeps its chosen start offset
     camMute();
   });
   return true;
@@ -1691,7 +1695,15 @@ function setPaused(on, { music = true } = {}) {
     }
     if (was) nextSwapAt = Date.now() + pausedRemaining;
     stall = null;
-    if (camReady && s.camId && !pending) camToLiveEdge();
+    if (camReady && s.camId && !pending) {
+      if (deferredSeekId && deferredSeekId === s.camId) {
+        deferredSeekId = null;
+        const d = quietly(() => camPlayer.getDuration());
+        const at = typeof d === "number" && d > 0 ? startSeconds(d / 60) : 0;
+        if (at > 0) quietly(() => camPlayer.seekTo(at, true));
+      }
+      camToLiveEdge();
+    }
   }
   // Cover the cam the moment it pauses; on resume the cover lifts when the cam is PLAYING (see onCamState).
   if (s.paused) setPauseCover(true);
@@ -2119,6 +2131,7 @@ function applyModes() {
   const videoChanged = video !== s.videoMode;
   s.videoMode = video;
   s.musicMode = music;
+  if (wantedCam && !wantedFitsMode(wantedCam)) wantedCam = null;
   if (!mixById(s.mixId)) {
     const id = randomOther(mixList().map((m) => m.id), s.mixId);
     if (id && s.paused) {

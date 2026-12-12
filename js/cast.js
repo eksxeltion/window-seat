@@ -353,7 +353,7 @@ export function sendSettingsToTv(settings = hooks && hooks.getLocal ? hooks.getL
  *  and join, and on every change (remoteModes). An older receiver ignores the unknown type. */
 export function sendModesToTv(local = hooks && hooks.getLocal ? hooks.getLocal() : {}, s = session) {
   if (!s || s !== session) return;
-  send({ type: "modes", video: local.videoMode || "live", music: local.musicMode || "chill-rap", silent: true }, { silent: true });
+  send({ type: "modes", video: local.wantVideo || local.videoMode || "live", music: local.wantMusic || local.musicMode || "chill-rap", silent: true }, { silent: true });
 }
 
 /** A mode switch from the phone while casting: the TV changes video and/or music without a reload. */

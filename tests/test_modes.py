@@ -227,7 +227,7 @@ with sync_playwright() as p:
     pg.evaluate("()=>__mockCast.reply({type:'state',configured:false})")
     pg.wait_for_timeout(600)
     s = modes_sent(pg)
-    check("5: it tells the TV live / chill-rap", len(s) >= 1 and s[-1]["video"] == "live" and s[-1]["music"] == "chill-rap", str(s))
+    check("5: it sends the saved intent (train, anime-lofi) for the TV to resolve", len(s) >= 1 and s[-1]["video"] == "train" and s[-1]["music"] == "anime-lofi", str(s))
     check("5: the stored choice is kept for when the Library returns", pg.evaluate("()=>localStorage.getItem('windowSeat.videoMode')") == '"train"')
     pg.context.close()
 
@@ -252,6 +252,70 @@ with sync_playwright() as p:
         cam = rx.evaluate("()=>__receiver.state.camId")
         check(f"5: {label}: the receiver stays live / chill-rap on a train request", rx.evaluate("()=>[__receiver.state.videoMode,__receiver.state.musicMode]") == ["live", "chill-rap"] and cam not in TRAIN, cam)
         rx.close()
+
+    # ---------------------------------------------------------------- P1 fixes (Codex review)
+    # a live cam queued before YouTube is ready must not load once Train mode is wanted
+    rxp = b.new_page(viewport={"width": 1920, "height": 1080})
+    prep(rxp, LIB_CSV)
+    held = []
+    rxp.route("**/iframe_api", lambda r: held.append(r))
+    rxp.on("pageerror", lambda e: errs.append(str(e)))
+    rxp.goto(base + "/receiver.html?debug=1", wait_until="commit")
+    wait_until(rxp, "()=>window.__receiver && __receiver.state.list.source==='sheet'", 8000)
+    live_id = rxp.evaluate("async(o)=>(await import(o+'/js/data.js')).CAMS.find(c=>c.castable!==false).id", base)
+    rx_send(rxp, {"type": "cam", "id": live_id, "silent": True})
+    rx_send(rxp, {"type": "modes", "video": "train", "music": "chill-rap", "silent": True})
+    check("P1a: the YouTube API is held back for this test", wait_until(rxp, "()=>true", 500) and len(held) >= 1, str(len(held)))
+    for r in held:
+        r.fulfill(status=200, content_type="text/javascript", body=FAKE_YT)
+    ok = wait_until(rxp, "()=>['TrainAaaa01','TrainBbbb02','TrainShrt03'].includes(__receiver.state.camId) && __yt.cam() && __yt.cam().state===1", 10000)
+    check("P1a: a live cam queued before ready does not load in Train mode (a train video shows)", ok and live_id not in [v for v, _ in loads(rxp)], str(loads(rxp)))
+    rxp.close()
+
+    # an early resume (Library not here yet) sends the saved modes, and sends them again when the Library arrives
+    ctx = b.new_context(viewport={"width": 390, "height": 844}, has_touch=True, is_mobile=True)
+    ctx.add_init_script("localStorage.setItem('windowSeat.videoMode','\"train\"');localStorage.setItem('windowSeat.musicMode','\"anime-lofi\"')")
+    prep(ctx, LIB_CSV)
+    libheld = []
+    def lib_handler(route):
+        if parse_qs(urlparse(route.request.url).query).get("sheet", [""])[0] == "Library":
+            libheld.append(route)
+        else:
+            sheet(LIB_CSV)(route)
+    ctx.route("**/gviz/tq*", lib_handler)
+    pg = ctx.new_page()
+    pg.on("pageerror", lambda e: errs.append(str(e)))
+    pg.goto(base + "/index.html", wait_until="commit")
+    wait_until(pg, "()=>window.__mockCast", 6000)
+    pg.evaluate("()=>__mockCast.start()")
+    pg.wait_for_timeout(300)
+    pg.evaluate("()=>__mockCast.reply({type:'state',configured:false})")
+    wait_until(pg, "()=>__mockCast.sent.length>0", 4000)
+    s = modes_sent(pg)
+    check("P1b: before the Library arrives the saved intent (train, anime-lofi) is sent, not defaults", len(s) >= 1 and s[-1]["video"] == "train" and s[-1]["music"] == "anime-lofi", str(s))
+    n = len(s)
+    for r in libheld:
+        r.fulfill(status=200, content_type="text/csv", body=LIB_CSV)
+    wait_until(pg, "(n)=>__mockCast.sent.filter(m=>String(typeof m.data==='string'?m.data:JSON.stringify(m.data)).includes('\"modes\"')).length>n", 6000, n)
+    s = modes_sent(pg)
+    check("P1b: the modes are sent again when the Library arrives", len(s) > n and s[-1]["video"] == "train" and s[-1]["music"] == "anime-lofi", str(s))
+    check("P1b: the picker shows the saved modes once the Library is here", wait_until(pg, "()=>[...document.querySelectorAll('#modes-home [aria-checked=true]')].map(b=>b.dataset.value).join()==='train,anime-lofi'", 4000))
+    check("P2: while casting in Anime lofi the Mix panel lists the lofi tracks", wait_until(pg, "(l)=>{const ids=[...document.querySelectorAll('#mix-list .mix-btn')].map(b=>b.dataset.id);return ids.length>0&&ids.every(i=>l.includes(i))}", 4000, sorted(LOFI)))
+    ctx.close()
+
+    # P2: a Library that goes missing clears the cached copy (no stale Train picker)
+    ctx = b.new_context(viewport={"width": 390, "height": 844}, has_touch=True, is_mobile=True)
+    prep(ctx, LIB_CSV)
+    pg = ctx.new_page()
+    pg.on("pageerror", lambda e: errs.append(str(e)))
+    pg.goto(base + "/index.html")
+    check("P2: with a Library the picker shows", wait_until(pg, "()=>document.querySelector('#modes-home .seg')!==null", 6000))
+    ctx.unroute("**/gviz/tq*")
+    ctx.route("**/gviz/tq*", sheet(404))
+    pg.reload()
+    pg.wait_for_function("()=>window.__windowSeat", timeout=6000)
+    check("P2: a 404 Library clears the cached one: no picker", wait_until(pg, "()=>document.querySelectorAll('#modes-home .seg').length===0", 8000))
+    ctx.close()
 
     b.close()
 

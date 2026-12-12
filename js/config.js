@@ -9,6 +9,7 @@ export const csvUrl = (tab) => `https://docs.google.com/spreadsheets/d/${SHEET_I
 
 export const STORE_KEY = "windowSeat.sheetConfig.v2"; // bumped so a pre-fix last-good list is not reused as-is
 const FETCH_MS = 8000;
+const LIBRARY_MS = 4000; // the optional Library tab gets its own, shorter wait
 const ID_RE = /^[A-Za-z0-9_-]{11}$/;
 
 /** Library tab (modes framework, docs/modes.md): recorded videos (train, drive, fireplace) and extra music by mode.
@@ -312,18 +313,28 @@ async function fetchText(url, ms) {
  * Fetch the sheet. On success the lists are applied and saved; on failure the current lists stay
  * (saved copy or built-in). Resolves { ok, changed, error }.
  */
-export async function refreshFromSheet(ms = FETCH_MS) {
+export async function refreshFromSheet(ms = FETCH_MS, onLibrary = null) {
   try {
     const startGen = generation;
-    // The Library tab is optional: a missing tab or a failed fetch never fails the refresh (undefined keeps the current library).
-    const [camsCsv, mixesCsv, libraryCsv] = await Promise.all([fetchText(csvUrl("Cams"), ms), fetchText(csvUrl("Mixes"), ms), fetchText(csvUrl("Library"), ms).catch(() => undefined)]);
-    const cfg = buildConfig(camsCsv, mixesCsv, libraryCsv);
+    // The Library tab is optional and independent: it never delays or fails Cams/Mixes. A missing tab or failed
+    // fetch (after Cams/Mixes succeeded) clears the cached library, so modes fall back to live; a late answer
+    // is applied on its own and reported through onLibrary.
+    const libraryP = fetchText(csvUrl("Library"), Math.min(ms, LIBRARY_MS)).then((t) => buildLibrary(t), () => []);
+    const [camsCsv, mixesCsv] = await Promise.all([fetchText(csvUrl("Cams"), ms), fetchText(csvUrl("Mixes"), ms)]);
+    const cfg = buildConfig(camsCsv, mixesCsv);
     if (!isUsable(cfg)) return { ok: false, changed: false, error: "sheet has no usable cams or mixes" };
     // A newer list arrived meanwhile (from the phone): keep it, it came from the same sheet.
     if (generation !== startGen) return { ok: true, changed: false, superseded: true, skipped: cfg.skipped };
     const before = JSON.stringify(currentConfig());
     applyConfig(cfg, "sheet");
-    save({ ...cfg, library: cfg.library || LIBRARY });
+    save({ ...cfg, library: LIBRARY.map((l) => ({ ...l })) });
+    libraryP.then((lib) => {
+      if (JSON.stringify(lib) === JSON.stringify(LIBRARY)) return;
+      replaceAll(LIBRARY, lib);
+      generation++;
+      save({ cams: CAMS, mixes: MIXES, library: LIBRARY });
+      if (typeof onLibrary === "function") onLibrary();
+    });
     return { ok: true, changed: JSON.stringify(currentConfig()) !== before, skipped: cfg.skipped };
   } catch (e) {
     return { ok: false, changed: false, error: String((e && e.message) || e) };

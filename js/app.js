@@ -1,8 +1,8 @@
 // Window Seat: rotating live cams with Tokyo Chill Lab mixes underneath.
 import { CAMS, MUSIC_CHANNEL, MIXES } from "./data.js";
-import { VIDEO_MODES, MUSIC_MODES, videoModeAvailable, musicModeAvailable, effectiveVideoMode, effectiveMusicMode, musicAfterVideo } from "./modes.js";
+import { VIDEO_MODES, MUSIC_MODES, musicMixes, videoModeAvailable, musicModeAvailable, effectiveVideoMode, effectiveMusicMode, musicAfterVideo } from "./modes.js";
 import qrcode from "./qr.js";
-import { initCast, castConfigured, remoteModes, sendConfigToTv, sendCamsToTv, sendSettingsToTv, isCasting, syncRemoteMode, remoteCmd, remoteMix, remoteCam, remoteVolume, remoteState, castDebugInfo, sendDebugToTv, sendShuffleToTv, telemetryCastState, telemetryCastSessionId, castAvailable } from "./cast.js";
+import { initCast, castConfigured, remoteModes, sendModesToTv, sendConfigToTv, sendCamsToTv, sendSettingsToTv, isCasting, syncRemoteMode, remoteCmd, remoteMix, remoteCam, remoteVolume, remoteState, castDebugInfo, sendDebugToTv, sendShuffleToTv, telemetryCastState, telemetryCastSessionId, castAvailable } from "./cast.js";
 import { initDebug, isDebugOn } from "./debug.js";
 import { BUILD } from "./build.js";
 import { CAST_APP, CAST_APP_ID, saveCastApp } from "./cast-config.js";
@@ -1305,6 +1305,10 @@ function showVolume(input, out, value) {
 
 /* Mix sheet: Shuffle, the music volume, Mute, Pause, Next mix, and every mix with one Playing row (the TV's mix while casting). */
 function renderMusicPanel() {
+  if (el.mixList.dataset.key !== panelMixes().map((m) => m.id).join(",")) {
+    el.mixList.textContent = "";
+    buildMusicPanel();
+  }
   const shown = shownMusic();
   $("#music-mute").setAttribute("aria-pressed", String(shown.muted));
   $("#music-shuffle").setAttribute("aria-pressed", String(shown.shuffle));
@@ -1613,6 +1617,7 @@ function applyModeChange() {
   store.set("musicModeChosen", state.musicChosen);
   if (isCasting()) remoteModes(effectiveVideoMode(state.videoMode), effectiveMusicMode(state.musicMode));
   renderModes();
+  renderMusicPanel(); // the Mix list follows the music mode while casting
 }
 
 function setVideoMode(value) {
@@ -1889,8 +1894,13 @@ function buildCamRow(cam, index) {
   return li;
 }
 
+/** The Mix panel list: while casting, the TV's effective music mode (Anime lofi lists its own tracks); else the Mixes tab. */
+const panelMixes = () => (isCasting() ? musicMixes(effectiveMusicMode(state.musicMode)) : MIXES);
+
 function buildMusicPanel() {
-  for (const mix of MIXES) {
+  const list = panelMixes();
+  el.mixList.dataset.key = list.map((m) => m.id).join(",");
+  for (const mix of list) {
     const li = document.createElement("li");
     const btn = document.createElement("button");
     btn.type = "button";
@@ -1975,7 +1985,10 @@ function listError(text) {
 function loadSheetConfig() {
   showListStatus();
   const startedAt = Date.now();
-  refreshFromSheet().then((r) => {
+  refreshFromSheet(undefined, () => {
+    rebuildLists(); // the Library arrived or changed: modes, the Mix list and the TV's intent follow
+    if (isCasting()) sendModesToTv();
+  }).then((r) => {
     if (r.changed) rebuildLists();
     showListStatus(r.ok ? "" : r.error);
     if (r.ok) sendConfigToTv(); // keep a casting TV on the same list
@@ -2417,7 +2430,7 @@ function setupCast() {
   }
   if (note) note.textContent = "Tap the Cast button in Chrome and pick your TV. This page then becomes a remote.";
   initCast({
-    getLocal: () => ({ videoMode: effectiveVideoMode(state.videoMode), musicMode: effectiveMusicMode(state.musicMode), includeWebOnly: state.includeWebOnly, camView: state.camView, camId: state.currentCamId, mixId: state.mixId, interval: state.intervalSec, volume: state.volume, muted: state.muted, shuffle: state.shuffle, camIds: tvCamIds(), ...timeRules() }),
+    getLocal: () => ({ wantVideo: state.videoMode, wantMusic: state.musicMode, videoMode: effectiveVideoMode(state.videoMode), musicMode: effectiveMusicMode(state.musicMode), includeWebOnly: state.includeWebOnly, camView: state.camView, camId: state.currentCamId, mixId: state.mixId, interval: state.intervalSec, volume: state.volume, muted: state.muted, shuffle: state.shuffle, camIds: tvCamIds(), ...timeRules() }),
     onStart: pauseLocalForCast,
     onEnd: resumeAfterCast,
     // Joined a TV another sender set up: the Cams sheet takes the TV's pool and rules, so one toggle sends only that change.
