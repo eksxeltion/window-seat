@@ -218,6 +218,7 @@ with sync_playwright() as p:
     sizes = {s: box(pg, f"#bar [data-action={s}]") for s in ("prev", "play-pause", "next")}
     check(f"player: transport 48 / 64 / 48 ({[(k, v['width'], v['height']) for k, v in sizes.items()]})",
           sizes["prev"]["width"] == 48 and sizes["play-pause"]["width"] == 64 and sizes["play-pause"]["height"] == 64 and sizes["next"]["width"] == 48 and sizes["prev"]["x"] < sizes["play-pause"]["x"] < sizes["next"]["x"])
+    pg.mouse.move(0, 0)  # the last click can leave the pointer over play / pause; its hover fill is pure white
     check("player: play / pause is a filled light circle with a dark glyph", pg.evaluate("()=>{const c=getComputedStyle(document.querySelector('#bar [data-action=play-pause]')); return [c.backgroundColor, c.color].join('|')}") == "rgb(243, 245, 247)|rgb(10, 26, 38)")
     pills = pg.evaluate("()=>[...document.querySelectorAll('#bar .lp-actions button')].map(b=>{const r=b.getBoundingClientRect(), c=getComputedStyle(b); return [b.textContent.trim(), r.height, b.querySelectorAll('svg').length, c.borderTopWidth, c.borderTopColor, c.backgroundColor]})")
     check(f"player: Cams and Mix are 44px outline text pills ({pills})", [p[0] for p in pills] == ["Cams", "Mix"] and all(p[1] == 44 and p[2] == 0 and p[3] == "1px" and p[4] == "rgba(255, 255, 255, 0.28)" and p[5] == "rgba(0, 0, 0, 0)" for p in pills))
@@ -426,6 +427,9 @@ with sync_playwright() as p:
     # A cam with a timezone: city, country, then the local time after a gap. Shown again for the new cam.
     cfg = {"type": "config", "cams": SAVED["cams"], "mixes": SAVED["mixes"]}
     rx.evaluate("(c)=>__receiver.send(c)", cfg)
+    if rx.evaluate("()=>__receiver.state.camId") == "hlbh4P0Mz8M":  # random start on this very cam: it would not reload
+        rx.evaluate("()=>__receiver.send({type:'cam', id:'Yzl9offu5g8'})")
+        wait_until(rx, "()=>__receiver.state.camId==='Yzl9offu5g8' && __yt.cam().state===1", 6000)
     rx.evaluate("()=>__receiver.send({type:'cam', id:'hlbh4P0Mz8M'})")
     check("tv: timezone cam is showing", wait_until(rx, "()=>__receiver.state.camId==='hlbh4P0Mz8M' && __yt.cam().state===1", 6000))
     rx.wait_for_timeout(400)
