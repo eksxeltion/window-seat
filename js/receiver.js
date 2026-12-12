@@ -955,7 +955,7 @@ function onCamState(e) {
   const code = e.data;
   if (code === YS.PLAYING || code === YS.BUFFERING) camMute();
   if (code === YS.PLAYING && !s.paused) setPauseCover(false);
-  if (clampRecheck && code === YS.PLAYING && !pending) {
+  if (clampRecheck && code === YS.PLAYING && !pending && reportedVid() === s.camId) {
     if (clampRecheck.id !== s.camId) clampRecheck = null;
     else if (clampStart(clampRecheck.id, clampRecheck.start)) clampRecheck = null;
   }
