@@ -7,7 +7,7 @@
 // loading receiver.html?debug=1 (or ?strip=1) instead. The registered receiver URL stays unchanged.
 import { CAMS, MIXES } from "./data.js";
 import { applyConfig, refreshFromSheet, listInfo, parseWebOnly } from "./config.js";
-import { videoRows, musicMixes, effectiveVideoMode, effectiveMusicMode, startSeconds, randomOther, END_GUARD_S } from "./modes.js";
+import { videoRows, musicMixes, effectiveVideoMode, effectiveMusicMode, startSeconds, randomOther, preferLong, END_GUARD_S } from "./modes.js";
 import { camLocalTime, placeLine, rotationPool } from "./localtime.js";
 import { initTelemetry, capture, captureError, receiverTelemetryMessage, flushTelemetry, telemetryActive } from "./telemetry.js";
 
@@ -647,7 +647,7 @@ function camToLiveEdge() {
    non-daytime cams when Only daytime is on). If the rules leave nothing, the checked cams are used anyway.
    A cam that falls asleep while on screen is left at the next scheduled swap; a pinned cam never rotates. */
 function pool() {
-  if (trainActive()) return videoRows("train").filter((r) => !s.failed.has(r.id)).map(asCam); // recorded videos: no time-of-day or web-only rules
+  if (trainActive()) return preferLong(videoRows("train").filter((r) => !s.failed.has(r.id))).map(asCam); // recorded videos: no time-of-day or web-only rules
   const picked = s.poolIds && s.poolIds.length ? CAMS.filter((c) => s.poolIds.includes(c.id)) : CAMS.filter((c) => c.default);
   // Web-only cams never rotate on the TV (shuffle start, in-order, time-of-day fallback alike). If every chosen cam is
   // web-only, the castable default cams stand in, then any castable cam; with none at all the pool is empty.

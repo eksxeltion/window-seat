@@ -16,8 +16,9 @@ export const MUSIC_MODES = [
 ];
 /** Video modes this build lets people pick (when the Library has rows). A later PR adds drive and fireplace here. */
 export const ENABLED_VIDEO = ["live", "train"];
-/** The music a video mode starts with unless the user chose a music mode themselves. */
-export const DEFAULT_MUSIC = { live: "chill-rap", train: "chill-rap", drive: "chill-rap", fireplace: "chill-rap" };
+/** The music a video mode starts with unless the user chose a music mode themselves. A default with no in-rotation
+ *  Library rows falls back to chill-rap (musicAfterVideo resolves it through effectiveMusicMode). */
+export const DEFAULT_MUSIC = { live: "chill-rap", train: "anime-lofi", drive: "chill-rap", fireplace: "chill-rap" };
 export const DEFAULT_VIDEO = "live";
 export const DEFAULT_MUSIC_MODE = "chill-rap";
 
@@ -62,4 +63,11 @@ export function startSeconds(durationMin, rand = Math.random) {
 export function randomOther(ids, avoidId, rand = Math.random) {
   const rest = ids.length > 1 ? ids.filter((id) => id !== avoidId) : ids;
   return rest.length ? rest[Math.floor(rand() * rest.length)] : null;
+}
+
+export const TRAIN_MIN_MINUTES = 30;
+/** Rows worth picking next: known durations under 30 min are left out while any other row (30+ or unknown length) exists. */
+export function preferLong(rows) {
+  const ok = rows.filter((r) => !(Number(r.durationMin) > 0 && Number(r.durationMin) < TRAIN_MIN_MINUTES));
+  return ok.length ? ok : rows;
 }
