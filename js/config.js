@@ -11,6 +11,12 @@ export const STORE_KEY = "windowSeat.sheetConfig.v2"; // bumped so a pre-fix las
 const FETCH_MS = 8000;
 const ID_RE = /^[A-Za-z0-9_-]{11}$/;
 
+/** Library tab (modes framework, docs/modes.md): recorded videos (train, drive, fireplace) and extra music by mode.
+ *  Applied in place like CAMS and MIXES; empty when the tab is missing, so the app behaves as without modes. */
+export const LIBRARY = [];
+export const VIDEO_MODE_IDS = ["train", "drive", "fireplace"];
+export const MUSIC_MODE_IDS = ["chill-rap", "anime-lofi", "holiday"];
+
 const BUILTIN = { cams: CAMS.map((c) => ({ ...c })), mixes: MIXES.map((m) => ({ ...m })) };
 
 /** RFC 4180 style CSV: quoted fields, doubled quotes, commas and newlines inside quotes, CRLF. */
@@ -87,8 +93,45 @@ export function parseWebOnly(note, flag) {
 /** Split a tags cell on commas or pipes: trimmed, lowercase, no empties. */
 const parseTags = (v) => (Array.isArray(v) ? v : String(v || "").split(/[,|]/)).map((t) => String(t).trim().toLowerCase().slice(0, 40)).filter(Boolean).slice(0, 12);
 
-/** Build validated lists from the two CSV texts. Bad rows (missing or malformed IDs, duplicates) are skipped. */
-export function buildConfig(camsCsv, mixesCsv) {
+/** Library tab to validated rows. Needs the kind and mode columns (a missing tab can come back as another sheet's CSV,
+ *  which has neither). in_rotation counts only when it says true; embeddable defaults to true when blank. */
+export function buildLibrary(csv) {
+  const rows = parseCsv(csv);
+  if (!rows.length) return [];
+  const head = rows[0].map((h) => h.trim().toLowerCase().replace(/\s+/g, "_"));
+  if (!head.includes("kind") || !head.includes("mode")) return [];
+  const out = [];
+  for (const r of toObjects(rows)) {
+    const item = cleanLibraryRow({ ...r, id: r.youtube_id, durationMin: r.duration_min, inRotation: String(r.in_rotation || "").trim().toLowerCase() === "true", embeddable: truthy(r.embeddable, true), channelUrl: r.channel_url, title: r.name });
+    if (item && !out.some((o) => o.kind === item.kind && o.mode === item.mode && o.id === item.id)) out.push(item);
+  }
+  return out;
+}
+
+/** One Library row (from the sheet, storage or the phone) or null when it is not valid. */
+function cleanLibraryRow(r) {
+  if (!r || !ID_RE.test(r.id)) return null;
+  const kind = String(r.kind || "").trim().toLowerCase();
+  const mode = String(r.mode || "").trim().toLowerCase();
+  if (!(kind === "video" ? VIDEO_MODE_IDS : kind === "music" ? MUSIC_MODE_IDS : []).includes(mode)) return null;
+  const dur = Number(r.durationMin);
+  return {
+    kind,
+    mode,
+    id: r.id,
+    title: String(r.title || r.id).slice(0, 200),
+    country: String(r.country || "").slice(0, 60),
+    city: String(r.city || "").slice(0, 60),
+    durationMin: Number.isFinite(dur) && dur > 0 ? dur : 0,
+    inRotation: r.inRotation === true,
+    embeddable: r.embeddable !== false,
+    channel: String(r.channel || "YouTube").slice(0, 120),
+    channelUrl: /^https:\/\//.test(r.channelUrl || "") ? r.channelUrl : `https://www.youtube.com/watch?v=${r.id}`,
+  };
+}
+
+/** Build validated lists from the CSV texts (the Library text is optional: undefined leaves the library as it is). Bad rows (missing or malformed IDs, duplicates) are skipped. */
+export function buildConfig(camsCsv, mixesCsv, libraryCsv) {
   const known = new Map(BUILTIN.cams.map((c) => [c.id, c]));
   const knownMix = new Map(BUILTIN.mixes.map((m) => [m.id, m]));
   const cams = [];
@@ -135,7 +178,7 @@ export function buildConfig(camsCsv, mixesCsv) {
     const minutes = Number(r.minutes) || base.minutes || 60;
     mixes.push({ id, title: r.title || base.title || id, en: r.title_en || base.en || r.title || id, minutes });
   }
-  return { cams, mixes, skipped };
+  return { cams, mixes, library: typeof libraryCsv === "string" ? buildLibrary(libraryCsv) : undefined, skipped };
 }
 
 /** Looks like an IANA zone name: Area/Location, maybe nested (Asia/Tokyo, America/Indiana/Indianapolis). */
@@ -189,6 +232,7 @@ export function sanitize(cfg) {
     mixes.push({ id: m.id, title: String(m.title || m.id).slice(0, 200), en: String(m.en || m.title || m.id).slice(0, 200), minutes: Number(m.minutes) || 60 });
   }
   const out = { cams, mixes };
+  if (Array.isArray(cfg.library)) out.library = cfg.library.map(cleanLibraryRow).filter(Boolean);
   return isUsable(out) ? out : null;
 }
 
@@ -209,6 +253,7 @@ export function applyConfig(cfg, source) {
   generation++;
   replaceAll(CAMS, clean.cams);
   replaceAll(MIXES, clean.mixes);
+  if (clean.library) replaceAll(LIBRARY, clean.library);
   Object.assign(listInfo, { source, cams: CAMS.length, mixes: MIXES.length, at: Date.now() });
   return true;
 }
@@ -221,7 +266,7 @@ export function listLabel() {
 
 /** The current lists, for sending to the TV. */
 export function currentConfig() {
-  return { cams: CAMS.map((c) => ({ ...c })), mixes: MIXES.map((m) => ({ ...m })) };
+  return { cams: CAMS.map((c) => ({ ...c })), mixes: MIXES.map((m) => ({ ...m })), library: LIBRARY.map((l) => ({ ...l })) };
 }
 
 function readSaved() {
@@ -235,7 +280,7 @@ function readSaved() {
 
 function save(cfg) {
   try {
-    window.localStorage.setItem(STORE_KEY, JSON.stringify({ at: Date.now(), cams: cfg.cams, mixes: cfg.mixes }));
+    window.localStorage.setItem(STORE_KEY, JSON.stringify({ at: Date.now(), cams: cfg.cams, mixes: cfg.mixes, library: cfg.library }));
   } catch {
     /* storage unavailable */
   }
@@ -270,14 +315,15 @@ async function fetchText(url, ms) {
 export async function refreshFromSheet(ms = FETCH_MS) {
   try {
     const startGen = generation;
-    const [camsCsv, mixesCsv] = await Promise.all([fetchText(csvUrl("Cams"), ms), fetchText(csvUrl("Mixes"), ms)]);
-    const cfg = buildConfig(camsCsv, mixesCsv);
+    // The Library tab is optional: a missing tab or a failed fetch never fails the refresh (undefined keeps the current library).
+    const [camsCsv, mixesCsv, libraryCsv] = await Promise.all([fetchText(csvUrl("Cams"), ms), fetchText(csvUrl("Mixes"), ms), fetchText(csvUrl("Library"), ms).catch(() => undefined)]);
+    const cfg = buildConfig(camsCsv, mixesCsv, libraryCsv);
     if (!isUsable(cfg)) return { ok: false, changed: false, error: "sheet has no usable cams or mixes" };
     // A newer list arrived meanwhile (from the phone): keep it, it came from the same sheet.
     if (generation !== startGen) return { ok: true, changed: false, superseded: true, skipped: cfg.skipped };
     const before = JSON.stringify(currentConfig());
     applyConfig(cfg, "sheet");
-    save(cfg);
+    save({ ...cfg, library: cfg.library || LIBRARY });
     return { ok: true, changed: JSON.stringify(currentConfig()) !== before, skipped: cfg.skipped };
   } catch (e) {
     return { ok: false, changed: false, error: String((e && e.message) || e) };

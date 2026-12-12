@@ -1,4 +1,4 @@
-"""BL-30 rotation spacing (production receiver, build 2026-12-06.40): automatic rotation and skip-on-failure never put two
+"""BL-30 rotation spacing (production receiver, build 2026-12-12.41): automatic rotation and skip-on-failure never put two
 web-only cams back to back; an all web-only pool still rotates; manual cam picks and next/prev presses are honored
 literally; with the only regular cam failed the web-only rotation goes on. Docs: docs/cast-music-handoff.md.
 Usage: test_web_only_spacing.py BASE_URL"""

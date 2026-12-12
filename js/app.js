@@ -1,7 +1,8 @@
 // Window Seat: rotating live cams with Tokyo Chill Lab mixes underneath.
 import { CAMS, MUSIC_CHANNEL, MIXES } from "./data.js";
+import { VIDEO_MODES, MUSIC_MODES, videoModeAvailable, musicModeAvailable, effectiveVideoMode, effectiveMusicMode, musicAfterVideo } from "./modes.js";
 import qrcode from "./qr.js";
-import { initCast, castConfigured, sendConfigToTv, sendCamsToTv, sendSettingsToTv, isCasting, syncRemoteMode, remoteCmd, remoteMix, remoteCam, remoteVolume, remoteState, castDebugInfo, sendDebugToTv, sendShuffleToTv, telemetryCastState, telemetryCastSessionId, castAvailable } from "./cast.js";
+import { initCast, castConfigured, remoteModes, sendConfigToTv, sendCamsToTv, sendSettingsToTv, isCasting, syncRemoteMode, remoteCmd, remoteMix, remoteCam, remoteVolume, remoteState, castDebugInfo, sendDebugToTv, sendShuffleToTv, telemetryCastState, telemetryCastSessionId, castAvailable } from "./cast.js";
 import { initDebug, isDebugOn } from "./debug.js";
 import { BUILD } from "./build.js";
 import { CAST_APP, CAST_APP_ID, saveCastApp } from "./cast-config.js";
@@ -99,6 +100,10 @@ const AUTO_REASONS = new Set(["start", "rotate", "skip", "retry", "list"]);
 // BL-31 / BL-32: persisted Rotation settings. Include web-only cams (default on) and Cam view (default Whole picture).
 const storedIncludeWebOnly = store.get("includeWebOnly", true) !== false;
 const storedCamView = store.get("camView", "whole") === "fill" ? "fill" : "whole";
+// Modes framework (docs/modes.md): the last chosen modes. Stored as chosen; a mode with no content is resolved at use.
+const storedVideoMode = String(store.get("videoMode", "live"));
+const storedMusicMode = String(store.get("musicMode", "chill-rap"));
+const storedMusicChosen = store.get("musicModeChosen", false) === true; // the user picked a music mode themselves
 const storedLite = store.get("lite", null); // null: the user never chose
 
 const savedInterval = store.get("interval", 60);
@@ -130,6 +135,9 @@ const state = {
   onlyDaytime: DEFAULT_TIME_RULES.onlyDaytime,
   includeWebOnly: storedIncludeWebOnly, // applies to the TV rotation only; the phone's own playback never filters web-only cams
   camView: storedCamView, // "whole" (fit the 16:9 picture) or "fill" (cover, the old crop); the TV follows it too
+  videoMode: storedVideoMode,
+  musicMode: storedMusicMode,
+  musicChosen: storedMusicChosen,
   failed: new Set(),
   pinned: false,
   feedPaused: false, // Pause stops the whole feed (cam and music); independent of pinned
@@ -1574,6 +1582,53 @@ function setCamView(value) {
   renderSettings();
 }
 
+/* Modes framework: Video mode (Live cams, Train ride) and Music mode. They change what the TV plays; the phone's own
+   local player stays on live cams. Choosing a video mode moves music to that mode's default unless the user has chosen a
+   music mode themselves (musicChosen). Only modes with content are offered; with none besides live and chill rap the
+   picker is hidden and the app is as it was. */
+function modesHtml() {
+  const group = (label, list, current, action, ok) => {
+    const opts = list.filter((m) => ok(m.id));
+    if (opts.length < 2) return "";
+    const btns = opts.map((m) => `<button class="seg" type="button" role="radio" aria-checked="${m.id === current}" tabindex="${m.id === current ? 0 : -1}" data-action="${action}" data-value="${m.id}">${m.label}</button>`).join("");
+    return `<div class="modes-group"><p class="modes-label">${label}</p><div class="segmented" role="radiogroup" aria-label="${label}">${btns}</div></div>`;
+  };
+  return group("Video mode", VIDEO_MODES, effectiveVideoMode(state.videoMode), "video-mode", videoModeAvailable) + group("Music mode", MUSIC_MODES, effectiveMusicMode(state.musicMode), "music-mode", musicModeAvailable);
+}
+
+function renderModes() {
+  const html = modesHtml();
+  for (const box of $$(".modes")) {
+    if (box.dataset.html !== html) {
+      box.innerHTML = html;
+      box.dataset.html = html;
+    }
+    box.hidden = !html;
+  }
+}
+
+function applyModeChange() {
+  store.set("videoMode", state.videoMode);
+  store.set("musicMode", state.musicMode);
+  store.set("musicModeChosen", state.musicChosen);
+  if (isCasting()) remoteModes(effectiveVideoMode(state.videoMode), effectiveMusicMode(state.musicMode));
+  renderModes();
+}
+
+function setVideoMode(value) {
+  if (!videoModeAvailable(value) || effectiveVideoMode(state.videoMode) === value) return;
+  state.videoMode = value;
+  state.musicMode = musicAfterVideo(value, state.musicChosen, effectiveMusicMode(state.musicMode));
+  applyModeChange();
+}
+
+function setMusicMode(value) {
+  if (!musicModeAvailable(value) || effectiveMusicMode(state.musicMode) === value) return;
+  state.musicMode = value;
+  state.musicChosen = true;
+  applyModeChange();
+}
+
 function setIntervalTo(sec) {
   const current = isCasting() ? remoteState().interval : state.intervalSec;
   if (Number(sec) !== current) toggleInterval();
@@ -1870,6 +1925,7 @@ function buildMusicPanel() {
 
 /* Rebuild every list-driven part of the page after the cam or mix list changed (sheet config). */
 function rebuildLists() {
+  renderModes(); // the Library may have changed which modes have content
   el.camsList.textContent = "";
   el.mixList.textContent = "";
   $("#credits-cams").textContent = "";
@@ -2361,12 +2417,13 @@ function setupCast() {
   }
   if (note) note.textContent = "Tap the Cast button in Chrome and pick your TV. This page then becomes a remote.";
   initCast({
-    getLocal: () => ({ includeWebOnly: state.includeWebOnly, camView: state.camView, camId: state.currentCamId, mixId: state.mixId, interval: state.intervalSec, volume: state.volume, muted: state.muted, shuffle: state.shuffle, camIds: tvCamIds(), ...timeRules() }),
+    getLocal: () => ({ videoMode: effectiveVideoMode(state.videoMode), musicMode: effectiveMusicMode(state.musicMode), includeWebOnly: state.includeWebOnly, camView: state.camView, camId: state.currentCamId, mixId: state.mixId, interval: state.intervalSec, volume: state.volume, muted: state.muted, shuffle: state.shuffle, camIds: tvCamIds(), ...timeRules() }),
     onStart: pauseLocalForCast,
     onEnd: resumeAfterCast,
     // Joined a TV another sender set up: the Cams sheet takes the TV's pool and rules, so one toggle sends only that change.
     onJoin: (tv) => adoptTvPool(tv),
     onRemoteChange: () => {
+      renderModes(); // the remote's mode picker exists once Cast has built the remote
       renderCamsPanel(); // also the remote's "N in rotation" under Cams, which follows the TV's pool
       if (state.openPanel === "music") renderMusicPanel(); // the Playing row follows the TV
     },
@@ -2766,7 +2823,7 @@ function onKeyDown(e) {
   if (ARROWS[key]) {
     const t = e.target;
     if (t && t.type === "range" && (key === "ArrowLeft" || key === "ArrowRight")) return;
-    if (t && t.getAttribute && t.getAttribute("role") === "radio" && t.closest("#rotation-settings")) {
+    if (t && t.getAttribute && t.getAttribute("role") === "radio" && t.closest("#rotation-settings, .modes")) {
       e.preventDefault();
       radioArrow(t, key === "ArrowLeft" || key === "ArrowUp" ? -1 : 1);
       return;
@@ -2876,6 +2933,10 @@ function handleAction(action, btn) {
       return setTimeOfDay(btn.dataset.value);
     case "cam-view":
       return setCamView(btn.dataset.value);
+    case "video-mode":
+      return setVideoMode(btn.dataset.value);
+    case "music-mode":
+      return setMusicMode(btn.dataset.value);
     case "web-only":
       return toggleWebOnly();
     case "set-interval":
@@ -3010,6 +3071,7 @@ function boot() {
   render();
   body.classList.toggle("lite", state.lite);
   document.documentElement.dataset.camView = state.camView;
+  renderModes();
   if (isTv) {
     body.classList.add("tv");
     // Keep the Start button focused until the user starts (TV browsers sometimes drop initial focus).
