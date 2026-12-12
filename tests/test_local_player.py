@@ -57,6 +57,27 @@ def place_line(cam):
         return f"{city}, {country}"
     return city or country
 
+# The TV lower third holds only the title, the place and local time, the music line and the brand. Checked by
+# structure and exact text, not by searching the whole caption: a cam title may itself contain its channel name.
+def lower_third_clean(pg, cam):
+    c = pg.evaluate("""()=>{const q=s=>document.querySelector(s), kids=e=>[...e.children];
+      const rest=q('#caption').cloneNode(true); rest.querySelector('#cap-title').remove();
+      return {parts: kids(q('#caption')).map(n=>n.id),
+        loose: [...q('#caption').childNodes].filter(n=>n.nodeType===3).map(n=>n.textContent).join('').trim(),
+        titleKids: kids(q('#cap-title')).length, meta: q('#cap-meta').textContent,
+        metaKids: kids(q('#cap-meta')).map(n=>n.className),
+        music: q('#cap-music').textContent, musicKids: kids(q('#cap-music')).length, mix: q('#music-title').textContent,
+        brand: q('#cap-brand').textContent.trim(), brandKids: kids(q('#cap-brand')).map(n=>n.tagName.toLowerCase()),
+        rest: rest.textContent}}""")
+    return (c["parts"] == ["cap-title", "cap-meta", "cap-music", "cap-brand"] and c["loose"] == "" and c["titleKids"] == 0
+            and c["metaKids"] in (["cap-place"], ["cap-place", "cap-time"])
+            # Exact texts: a type tag or channel added as text anywhere breaks one of these.
+            and re.fullmatch(re.escape(place_line(cam)) + r"( \d{1,2}:\d\d (AM|PM))?", c["meta"]) is not None
+            and c["musicKids"] == 0 and c["music"] in ("", f"Now playing: {c['mix']}")
+            and c["brand"] == "Window Seat" and c["brandKids"] == ["svg", "span"]
+            and cam["channel"] not in c["rest"])
+
+
 def box(pg, sel):
     return pg.locator(sel).first.bounding_box()
 
@@ -392,7 +413,7 @@ with sync_playwright() as p:
     check("tv: lower third visible after the cam loads", cap_opacity() == 1 and rx.is_visible("#caption"))
     check(f"tv: title is the cam name ({rx.text_content('#cap-title')})", rx.text_content("#cap-title") == tcam["title"])
     check(f"tv: meta is place and the built-in local time, no mid-dot ({meta})", re.fullmatch(re.escape(place_line(tcam)) + r" \d{1,2}:\d\d (AM|PM)", meta) is not None)
-    check("tv: no type tag and no channel in the lower third", tcam["channel"] not in rx.text_content("#caption") and (not tcam["type"] or tcam["type"] not in meta.lower()))
+    check("tv: no type tag and no channel in the lower third", lower_third_clean(rx, tcam))
     cb = rx.locator("#caption").bounding_box()
     check(f"tv: lower third bottom left of the 5% safe area, at most 960px wide ({cb})", abs(cb["x"] - 96) <= 1 and abs(cb["y"] + cb["height"] - (1080 - 54)) <= 1 and cb["width"] <= 960 + 1)
     check("tv: debug strip on with ?debug=1", rx.evaluate("()=>!document.querySelector('#debug-strip').hidden"))
@@ -424,6 +445,19 @@ with sync_playwright() as p:
     rx.evaluate("()=>__receiver.send({type:'pin', value:true})")
     rx.wait_for_timeout(200)
     check("tv: pin toast 'Pinned. Staying on this cam.'", rx.text_content("#cmd-toast") == "Pinned. Staying on this cam." and rx.evaluate("()=>document.querySelector('#cmd-toast').classList.contains('show')"))
+    rx.context.close()
+
+    # The start cam is random. Pin it to the one whose title contains its channel name ("Port of Newcastle").
+    rx = b.new_context(viewport={"width": 1920, "height": 1080}).new_page()
+    rx.add_init_script("Math.random = () => 0.675;")
+    route(rx)
+    rx.goto(base + "/receiver.html?debug=1")
+    check("tv: pinned start cam is Port of Newcastle Harbour", wait_until(rx, "()=>__receiver.state.camId==='dypAtzvl24s' && __yt.cam() && __yt.cam().state===1", 6000))
+    rx.wait_for_timeout(400)
+    ncam = rx.evaluate("async()=>{const {CAMS}=await import('/js/data.js'); return CAMS.find(c=>c.id==='dypAtzvl24s')}")
+    check("tv: no type tag and no channel in the lower third when the cam starts on Port of Newcastle Harbour", lower_third_clean(rx, ncam))
+    rx.evaluate("(t)=>{const e=document.createElement('div'); e.id='cap-probe'; e.textContent=t; document.querySelector('#caption').append(e)}", ncam["channel"])
+    check("tv: the lower third check catches an added channel element", not lower_third_clean(rx, ncam))
     rx.context.close()
 
     # Strip rules unchanged: no strip without Debug mode (real receiver page, CAF blocked).
