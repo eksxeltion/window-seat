@@ -317,6 +317,63 @@ with sync_playwright() as p:
     check("P2: a 404 Library clears the cached one: no picker", wait_until(pg, "()=>document.querySelectorAll('#modes-home .seg').length===0", 8000))
     ctx.close()
 
+    # ---------------------------------------------------------------- P2 (Kent): a late failed Library must not undo the phone's
+    full = receiver()
+    cfg = full.evaluate("""async(o)=>{const m=await import(o+'/js/config.js');return m.currentConfig()}""", base)
+    check("P2k: fixture config carries the Library rows", len(cfg["library"]) > 0)
+    held = []
+    ctxk = b.new_context(viewport={"width": 1920, "height": 1080})
+    prep(ctxk, LIB_CSV)
+    ctxk.unroute("**/gviz/tq*")
+    def k_handler(route):
+        if parse_qs(urlparse(route.request.url).query).get("sheet", [""])[0] == "Library":
+            held.append(route)
+        else:
+            sheet(LIB_CSV)(route)
+    ctxk.route("**/gviz/tq*", k_handler)
+    rk = ctxk.new_page()
+    rk.on("pageerror", lambda e: errs.append(str(e)))
+    rk.goto(base + "/receiver.html?debug=1")
+    wait_until(rk, "()=>__receiver.state.camId && __yt.cam() && __receiver.state.list.source==='sheet'", 10000)
+    check("P2k: the TV's own Library fetch is pending", len(held) == 1)
+    rx_send(rk, {"type": "modes", "video": "train", "music": "chill-rap", "silent": True})
+    rx_send(rk, dict(cfg, type="config", source="sheet", silent=True))
+    ok = wait_until(rk, "()=>['TrainAaaa01','TrainBbbb02','TrainShrt03'].includes(__receiver.state.camId) && __receiver.state.videoMode==='train'", 8000)
+    check("P2k: the phone's config (with Library) puts the TV on a train video", ok, rk.evaluate("()=>[__receiver.state.camId,__receiver.state.videoMode]"))
+    for r in held:
+        r.fulfill(status=404, content_type="text/plain", body="not found")
+    rk.wait_for_timeout(1500)
+    st = rk.evaluate("()=>[__receiver.state.videoMode,__receiver.state.camId,__receiver.state.list.source]")
+    check("P2k: the late 404 Library does not wipe the phone's rows: still train", st[0] == "train" and st[1] in TRAIN and st[2] == "phone", str(st))
+    rk.evaluate("()=>__yt.cam()._set(0)")  # the train video ends: the next one must still be a train video
+    prevk = st[1]
+    wait_until(rk, "(c)=>__receiver.state.camId!==c && __yt.cam().state===1", 8000, prevk)
+    nxt = rk.evaluate("()=>__receiver.state.camId")
+    check("P2k: after the video ends the TV plays another train video, not a live cam", nxt in TRAIN and nxt != prevk, nxt)
+    ctxk.close()
+    full.close()
+
+    # ---------------------------------------------------------------- P3 (Kent): an overstated duration_min never starts past the end
+    over = LIB_CSV.replace('"TrainAaaa01","Train ride A","Japan","Kyoto","120"', '"TrainAaaa01","Train ride A","Japan","Kyoto","600"')
+    over = "\n".join(l for l in over.split("\n") if "TrainBbbb02" not in l and "TrainShrt03" not in l)
+    ctx3 = b.new_context(viewport={"width": 1920, "height": 1080})
+    ctx3.add_init_script("Math.random=()=>0.9")
+    prep(ctx3, over)
+    r3 = ctx3.new_page()
+    r3.on("pageerror", lambda e: errs.append(str(e)))
+    r3.goto(base + "/receiver.html?debug=1")
+    wait_until(r3, "()=>__receiver.state.camId && __yt.cam() && __receiver.state.list.source==='sheet'", 10000)
+    rx_send(r3, {"type": "modes", "video": "train", "music": "chill-rap", "silent": True})
+    wait_until(r3, "()=>__receiver.state.camId==='TrainAaaa01' && __yt.cam().state===1", 8000)
+    r3.wait_for_timeout(500)
+    l3 = [x for x in loads(r3) if x[0] == "TrainAaaa01"]
+    seeks = r3.evaluate("()=>__yt.cam().calls.filter(c=>c[0]==='seekTo').map(c=>c[1])")
+    real = r3.evaluate("()=>__yt.cam().getDuration()")
+    check("P3: the sheet's overstated duration put the first load past the real end", bool(l3) and l3[0][1] > real - 600, str(l3))
+    check("P3: the start is re-picked inside the real window (60 .. duration-600)", bool(seeks) and 60 <= seeks[-1] <= real - 600, f"{seeks} real={real}")
+    check("P3: the video still plays (not ended)", r3.evaluate("()=>__receiver.state.camId==='TrainAaaa01' && __yt.cam().state===1"))
+    ctx3.close()
+
     b.close()
 
 check("no page errors", not errs, "; ".join(errs[:3]))

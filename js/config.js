@@ -328,7 +328,10 @@ export async function refreshFromSheet(ms = FETCH_MS, onLibrary = null) {
     const before = JSON.stringify(currentConfig());
     applyConfig(cfg, "sheet");
     save({ ...cfg, library: LIBRARY.map((l) => ({ ...l })) });
+    const appliedGen = generation;
     libraryP.then((lib) => {
+      // A newer list (the phone's config, with its Library) landed meanwhile: a late or failed answer must not undo it.
+      if (generation !== appliedGen || listInfo.source === "phone") return;
       if (JSON.stringify(lib) === JSON.stringify(LIBRARY)) return;
       replaceAll(LIBRARY, lib);
       generation++;

@@ -7,7 +7,7 @@
 // loading receiver.html?debug=1 (or ?strip=1) instead. The registered receiver URL stays unchanged.
 import { CAMS, MIXES } from "./data.js";
 import { applyConfig, refreshFromSheet, listInfo, parseWebOnly } from "./config.js";
-import { videoRows, musicMixes, effectiveVideoMode, effectiveMusicMode, startSeconds, randomOther } from "./modes.js";
+import { videoRows, musicMixes, effectiveVideoMode, effectiveMusicMode, startSeconds, randomOther, END_GUARD_S } from "./modes.js";
 import { camLocalTime, placeLine, rotationPool } from "./localtime.js";
 import { initTelemetry, capture, captureError, receiverTelemetryMessage, flushTelemetry, telemetryActive } from "./telemetry.js";
 
@@ -846,6 +846,7 @@ function commitPending() {
   const loadDiag = { ...loadFields(pending), ignored_playing: trace ? intOr(trace.ignoredPlaying, 0) : undefined };
   s.camId = cam.id;
   if (pending.musicRetried) musicFbResolve("recovered");
+  const loadedStart = pending.start || 0;
   pending = null;
   stall = null;
   musicOnCamPlaying();
@@ -863,7 +864,16 @@ function commitPending() {
     const at = typeof d === "number" && d > 0 ? startSeconds(d / 60) : 0;
     if (at > 0) quietly(() => camPlayer.seekTo(at, true));
   } else if (row && !row.durationMin && s.paused) deferredSeekId = cam.id; // loaded while paused: seek on resume
-  else deferredSeekId = null;
+  else {
+    deferredSeekId = null;
+    if (row && loadedStart > 0) {
+      // The sheet's duration_min can be overstated: when the real length says the start is outside the window, re-pick one.
+      const d = quietly(() => camPlayer.getDuration());
+      if (typeof d === "number" && d > 0 && loadedStart > d - END_GUARD_S) {
+        quietly(() => camPlayer.seekTo(startSeconds(d / 60), true));
+      }
+    }
+  }
   setCaption(cam);
   showLowerThird();
   fadeTo(false);
@@ -2190,7 +2200,7 @@ function afterListChange() {
 
 // The TV fetches the sheet itself too; a failure just keeps the saved copy or the built-in list.
 const listStartedAt = Date.now();
-refreshFromSheet().then((r) => {
+refreshFromSheet(undefined, applyModes).then((r) => {
   const listProps = { ok: !!r.ok, source: listInfo.source, ms: Date.now() - listStartedAt, cams: listInfo.cams, mixes: listInfo.mixes };
   if (!r.ok) listProps.error = listError(r.error);
   capture("list_load", listProps);
