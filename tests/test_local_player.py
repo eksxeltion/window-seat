@@ -64,12 +64,13 @@ def lower_third_clean(pg, cam):
       const rest=q('#caption').cloneNode(true); rest.querySelector('#cap-title').remove();
       return {parts: kids(q('#caption')).map(n=>n.id),
         loose: [...q('#caption').childNodes].filter(n=>n.nodeType===3).map(n=>n.textContent).join('').trim(),
-        titleKids: kids(q('#cap-title')).length, meta: q('#cap-meta').textContent,
+        title: q('#cap-title').textContent, titleKids: kids(q('#cap-title')).length, meta: q('#cap-meta').textContent,
         metaKids: kids(q('#cap-meta')).map(n=>n.className),
         music: q('#cap-music').textContent, musicKids: kids(q('#cap-music')).length, mix: q('#music-title').textContent,
         brand: q('#cap-brand').textContent.trim(), brandKids: kids(q('#cap-brand')).map(n=>n.tagName.toLowerCase()),
         rest: rest.textContent}}""")
     return (c["parts"] == ["cap-title", "cap-meta", "cap-music", "cap-brand"] and c["loose"] == "" and c["titleKids"] == 0
+            and c["title"] == cam["title"]  # a channel or type tag appended to the title text
             and c["metaKids"] in (["cap-place"], ["cap-place", "cap-time"])
             # Exact texts: a type tag or channel added as text anywhere breaks one of these.
             and re.fullmatch(re.escape(place_line(cam)) + r"( \d{1,2}:\d\d (AM|PM))?", c["meta"]) is not None
@@ -451,12 +452,15 @@ with sync_playwright() as p:
     check("tv: pin toast 'Pinned. Staying on this cam.'", rx.text_content("#cmd-toast") == "Pinned. Staying on this cam." and rx.evaluate("()=>document.querySelector('#cmd-toast').classList.contains('show')"))
     rx.context.close()
 
-    # The start cam is random. Pin it to the one whose title contains its channel name ("Port of Newcastle").
+    # Show the cam whose title contains its channel name ("Port of Newcastle"), whatever the random start was.
     rx = b.new_context(viewport={"width": 1920, "height": 1080}).new_page()
-    rx.add_init_script("Math.random = () => 0.675;")
     route(rx)
     rx.goto(base + "/receiver.html?debug=1")
-    check("tv: pinned start cam is Port of Newcastle Harbour", wait_until(rx, "()=>__receiver.state.camId==='dypAtzvl24s' && __yt.cam() && __yt.cam().state===1", 6000))
+    check("tv: a cam is playing before switching to Newcastle", wait_until(rx, "()=>__receiver.state.camId && __yt.cam() && __yt.cam().state===1", 6000))
+    # Not pinned through Math.random: the start pool drops sleeping cams, so its size and Newcastle's index change with the hour.
+    if rx.evaluate("()=>__receiver.state.camId") != "dypAtzvl24s":
+        rx.evaluate("()=>__receiver.send({type:'cam', id:'dypAtzvl24s'})")
+    check("tv: Port of Newcastle Harbour is showing", wait_until(rx, "()=>__receiver.state.camId==='dypAtzvl24s' && __yt.cam() && __yt.cam().state===1", 6000))
     rx.wait_for_timeout(400)
     ncam = rx.evaluate("async()=>{const {CAMS}=await import('/js/data.js'); return CAMS.find(c=>c.id==='dypAtzvl24s')}")
     check("tv: no type tag and no channel in the lower third when the cam starts on Port of Newcastle Harbour", lower_third_clean(rx, ncam))
