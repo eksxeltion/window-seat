@@ -844,6 +844,13 @@ body.casting #panel-cams, body.casting #panel-music { z-index: 55; } /* the Cams
 .modes-label { margin: 0 0 var(--space-4); font-size: 0.8125rem; line-height: 1.125rem; font-weight: 600; color: var(--color-ink-secondary); }
 .modes .segmented { width: 100%; }
 .segmented-2 { flex: none; width: 9.5rem; }
+/* On the phone remote the picker is compact so the pin chip stays in the lower half: label and control share a row. */
+.remote-bottom .modes { gap: var(--space-4); margin: 0; }
+.remote-bottom .modes-group { display: flex; align-items: center; gap: var(--space-12); }
+.remote-bottom .modes-label { flex: none; width: 5.25rem; margin: 0; }
+.remote-bottom .modes .segmented { flex: 1; width: auto; }
+.remote-bottom .modes .seg { min-height: 2.5rem; }
+
 .settings-row { display: flex; align-items: center; justify-content: space-between; gap: var(--space-16); margin-top: var(--space-8); }
 .settings-row + .settings-row { margin-top: var(--space-16); }
 .settings-row-text { min-width: 0; }

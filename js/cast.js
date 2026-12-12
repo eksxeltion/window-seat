@@ -233,6 +233,7 @@ function buildRemote() {
       <p class="visually-hidden">Music: <span id="remote-mix">...</span></p>
     </div>
     <div class="remote-bottom">
+      <div class="modes" id="remote-modes" hidden></div>
       <div class="remote-pin-row">
         <button class="remote-pin" type="button" data-cmd="pin" id="remote-pin" aria-pressed="false">${icon("i-pin")}<span id="remote-pin-label">Pin cam</span></button>
         <p class="remote-pinned-note" id="remote-pinned-note" hidden>Pinned. Rotation off.</p>
@@ -248,7 +249,6 @@ function buildRemote() {
         <button class="remote-skip" type="button" data-cmd="next">${icon("i-next")}<span class="visually-hidden">Next cam</span></button>
       </div>
       <label class="remote-music">${icon("i-music")}<input id="remote-volume" type="range" min="0" max="100" step="5" value="60" aria-label="Music volume"><span aria-hidden="true">Music</span></label>
-      <div class="modes" id="remote-modes" hidden></div>
       <div class="remote-menus">
         <button class="btn remote-menu remote-menu-cams" type="button" data-action="open-cams" aria-haspopup="dialog"><span class="remote-menu-title">Cams</span><span class="remote-menu-sub" id="remote-cams-count"></span></button>
         <button class="btn remote-menu" type="button" data-action="open-music" aria-haspopup="dialog">Mix</button>

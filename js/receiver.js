@@ -476,6 +476,14 @@ let stall = null; // { at, nudged } while the visible cam is not PLAYING
 let retryTimer = 0;
 let rotateReason = "start";
 let rotateOrigin = "start"; // what started the current swap; a failed candidate's fallback keeps it
+let clampRecheck = null; // {id, start}: a Train start not yet checked against the real length (getDuration was 0 or not ready)
+/* True once the real duration is known (and the start re-picked if it falls in the last END_GUARD_S). */
+function clampStart(camId, start) {
+  const d = quietly(() => camPlayer.getDuration());
+  if (typeof d !== "number" || !(d > 0)) return false;
+  if (start > d - END_GUARD_S) quietly(() => camPlayer.seekTo(startSeconds(d / 60), true));
+  return true;
+}
 let deferredSeekId = null; // a recording of unknown length loaded while paused: its random start is applied on resume
 let wantedCam = null; // camera requested before the YouTube player was ready
 let awaitingRetry = false; // all cams failed: camTick stays idle until the retry timer fires
@@ -868,10 +876,7 @@ function commitPending() {
     deferredSeekId = null;
     if (row && loadedStart > 0) {
       // The sheet's duration_min can be overstated: when the real length says the start is outside the window, re-pick one.
-      const d = quietly(() => camPlayer.getDuration());
-      if (typeof d === "number" && d > 0 && loadedStart > d - END_GUARD_S) {
-        quietly(() => camPlayer.seekTo(startSeconds(d / 60), true));
-      }
+      if (!clampStart(cam.id, loadedStart)) clampRecheck = { id: cam.id, start: loadedStart }; // duration not known yet: retry on the next state change
     }
   }
   setCaption(cam);
@@ -950,6 +955,10 @@ function onCamState(e) {
   const code = e.data;
   if (code === YS.PLAYING || code === YS.BUFFERING) camMute();
   if (code === YS.PLAYING && !s.paused) setPauseCover(false);
+  if (clampRecheck && code === YS.PLAYING && !pending) {
+    if (clampRecheck.id !== s.camId) clampRecheck = null;
+    else if (clampStart(clampRecheck.id, clampRecheck.start)) clampRecheck = null;
+  }
   // BL-32: Whole picture has no crop to hide YouTube's title and end cards, so any settled non-playing state seen outside
   // a pending load (ENDED, PAUSED, CUED, UNSTARTED; never BUFFERING) is covered with the night field until the cam is
   // PLAYING again (lifted above, unless the user paused) or the next cam commits (commitPending lifts it). Fill screen is unchanged.

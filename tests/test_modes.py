@@ -378,6 +378,27 @@ with sync_playwright() as p:
     check("P3: the video still plays (not ended)", r3.evaluate("()=>__receiver.state.camId==='TrainAaaa01' && __yt.cam().state===1"))
     ctx3.close()
 
+    # ---------------------------------------------------------------- P3b (Kent): the clamp is re-checked when getDuration was 0 at commit
+    ctx3b = b.new_context(viewport={"width": 1920, "height": 1080})
+    ctx3b.add_init_script("Math.random=()=>0.9")
+    prep(ctx3b, over)
+    r3b = ctx3b.new_page()
+    r3b.on("pageerror", lambda e: errs.append(str(e)))
+    r3b.goto(base + "/receiver.html?debug=1")
+    wait_until(r3b, "()=>__receiver.state.camId && __yt.cam() && __receiver.state.list.source==='sheet'", 10000)
+    r3b.evaluate("()=>{const c=__yt.cam(); const real=c.getDuration.bind(c); window.__durZero=true; c.getDuration=()=>window.__durZero?0:real()}")
+    rx_send(r3b, {"type": "modes", "video": "train", "music": "chill-rap", "silent": True})
+    wait_until(r3b, "()=>__receiver.state.camId==='TrainAaaa01' && __yt.cam().state===1", 8000)
+    r3b.wait_for_timeout(500)
+    n_before = r3b.evaluate("()=>__yt.cam().calls.filter(c=>c[0]==='seekTo').length")
+    check("P3b: no re-seek while the duration is still unknown", n_before == 0, str(n_before))
+    r3b.evaluate("()=>{window.__durZero=false; const c=__yt.cam(); c._set(2); c._set(1)}")  # duration known; the next PLAYING re-checks
+    r3b.wait_for_timeout(500)
+    seeks_b = r3b.evaluate("()=>__yt.cam().calls.filter(c=>c[0]==='seekTo').map(c=>c[1])")
+    real_b = r3b.evaluate("()=>__yt.cam().getDuration()")
+    check("P3b: once the duration is known the start is re-picked inside the window", bool(seeks_b) and 60 <= seeks_b[-1] <= real_b - 600, f"{seeks_b} real={real_b}")
+    ctx3b.close()
+
     # ---------------------------------------------------------------- build 4: Train default music, long videos preferred
     # (a) Train with anime-lofi rows: the phone picks anime-lofi, the receiver plays a Library anime-lofi id
     pa = phone()
