@@ -477,6 +477,18 @@ let retryTimer = 0;
 let rotateReason = "start";
 let rotateOrigin = "start"; // what started the current swap; a failed candidate's fallback keeps it
 let clampRecheck = null; // {id, start}: a Train start not yet checked against the real length (getDuration was 0 or not ready)
+let clampTimer = 0;
+const CLAMP_POLLS = 10; // once a second
+/* A video can play on with no further state change, so a pending clampRecheck is also polled for a while. */
+function pollClamp(left) {
+  clearTimeout(clampTimer);
+  clampTimer = setTimeout(() => {
+    if (!clampRecheck) return;
+    if (clampRecheck.id !== s.camId) clampRecheck = null;
+    else if (!pending && reportedVid() === clampRecheck.id && clampStart(clampRecheck.id, clampRecheck.start)) clampRecheck = null;
+    else if (left > 1) pollClamp(left - 1);
+  }, 1000);
+}
 /* True once the real duration is known (and the start re-picked if it falls in the last END_GUARD_S). */
 function clampStart(camId, start) {
   const d = quietly(() => camPlayer.getDuration());
@@ -771,6 +783,8 @@ function beginLoad(camId, reason = "rotate", origin = reason) {
   awaitingRetry = false;
   noCastableIdle = false;
   clearTimeout(retryTimer);
+  clearTimeout(clampTimer);
+  clampRecheck = null;
   const my = ++token;
   rotateReason = reason;
   rotateOrigin = origin;
@@ -876,7 +890,10 @@ function commitPending() {
     deferredSeekId = null;
     if (row && loadedStart > 0) {
       // The sheet's duration_min can be overstated: when the real length says the start is outside the window, re-pick one.
-      if (!clampStart(cam.id, loadedStart)) clampRecheck = { id: cam.id, start: loadedStart }; // duration not known yet: retry on the next state change
+      if (!clampStart(cam.id, loadedStart)) {
+        clampRecheck = { id: cam.id, start: loadedStart }; // duration not known yet: retry by poll and on a state change
+        pollClamp(CLAMP_POLLS);
+      }
     }
   }
   setCaption(cam);

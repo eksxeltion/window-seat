@@ -404,6 +404,27 @@ with sync_playwright() as p:
     check("P3b: once the duration is known the start is re-picked inside the window", bool(seeks_b) and 60 <= seeks_b[-1] <= real_b - 600, f"{seeks_b} real={real_b}")
     ctx3b.close()
 
+    # P3b poll: the duration arrives while the video just keeps playing (no state change at all)
+    ctx3c = b.new_context(viewport={"width": 1920, "height": 1080})
+    ctx3c.add_init_script("Math.random=()=>0.9")
+    prep(ctx3c, over)
+    r3c = ctx3c.new_page()
+    r3c.on("pageerror", lambda e: errs.append(str(e)))
+    r3c.goto(base + "/receiver.html?debug=1")
+    wait_until(r3c, "()=>__receiver.state.camId && __yt.cam() && __receiver.state.list.source==='sheet'", 10000)
+    r3c.evaluate("()=>{const c=__yt.cam(); const real=c.getDuration.bind(c); window.__durZero=true; window.__realDur=real; c.getDuration=()=>window.__durZero?0:real()}")
+    rx_send(r3c, {"type": "modes", "video": "train", "music": "chill-rap", "silent": True})
+    wait_until(r3c, "()=>__receiver.state.camId==='TrainAaaa01' && __yt.cam().state===1", 8000)
+    r3c.wait_for_timeout(2000)
+    n_c = r3c.evaluate("()=>__yt.cam().calls.filter(c=>c[0]==='seekTo').length")
+    check("P3b poll: no re-seek while the duration is still unknown", n_c == 0, str(n_c))
+    r3c.evaluate("()=>{window.__durZero=false}")  # no state event follows
+    wait_until(r3c, "()=>__yt.cam().calls.some(c=>c[0]==='seekTo')", 4000)
+    seeks_c = r3c.evaluate("()=>__yt.cam().calls.filter(c=>c[0]==='seekTo').map(c=>c[1])")
+    real_c = r3c.evaluate("()=>window.__realDur()")
+    check("P3b poll: with no state change the start is still re-picked inside the window", bool(seeks_c) and 60 <= seeks_c[-1] <= real_c - 600, f"{seeks_c} real={real_c}")
+    ctx3c.close()
+
     # ---------------------------------------------------------------- build 4: Train default music, long videos preferred
     # (a) Train with anime-lofi rows: the phone picks anime-lofi, the receiver plays a Library anime-lofi id
     pa = phone()
