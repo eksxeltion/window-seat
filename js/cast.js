@@ -109,7 +109,7 @@ function send(cmd, opts = {}) {
   const fail = (raw) => {
     const code = (raw && raw.code) || raw;
     // Only state-setting commands are safe to resend (a resent "next" or "mix" would act twice).
-    const repeatable = ["pin", "interval", "volume", "mute", "pause", "playMusic", "cams", "getState", "shuffle", "keepPaused", "settings"].includes(cmd.type);
+    const repeatable = ["pin", "interval", "volume", "mute", "pause", "playMusic", "cams", "getState", "shuffle", "keepPaused", "settings", "modes"].includes(cmd.type);
     if (code === "timeout" && repeatable && !opts.retried) {
       // The channel can lag right after connecting: try once more before reporting,
       // but only on the same session and only if no newer command of this type went out.
@@ -233,6 +233,7 @@ function buildRemote() {
       <p class="visually-hidden">Music: <span id="remote-mix">...</span></p>
     </div>
     <div class="remote-bottom">
+      <div class="modes" id="remote-modes" hidden></div>
       <div class="remote-pin-row">
         <button class="remote-pin" type="button" data-cmd="pin" id="remote-pin" aria-pressed="false">${icon("i-pin")}<span id="remote-pin-label">Pin cam</span></button>
         <p class="remote-pinned-note" id="remote-pinned-note" hidden>Pinned. Rotation off.</p>
@@ -346,6 +347,18 @@ export function sendCamsToTv(ids, rules = {}) {
 export function sendSettingsToTv(settings = hooks && hooks.getLocal ? hooks.getLocal() : {}, s = session) {
   if (!s || s !== session) return;
   send({ type: "settings", includeWebOnly: settings.includeWebOnly !== false, camView: settings.camView === "fill" ? "fill" : "whole", silent: true }, { silent: true });
+}
+
+/** Modes framework (docs/modes.md): the phone's video and music mode. Sent like the settings: on a new session, on resume
+ *  and join, and on every change (remoteModes). An older receiver ignores the unknown type. */
+export function sendModesToTv(local = hooks && hooks.getLocal ? hooks.getLocal() : {}, s = session) {
+  if (!s || s !== session) return;
+  send({ type: "modes", video: local.wantVideo || local.videoMode || "live", music: local.wantMusic || local.musicMode || "chill-rap", silent: true }, { silent: true });
+}
+
+/** A mode switch from the phone while casting: the TV changes video and/or music without a reload. */
+export function remoteModes(video, music) {
+  act({ type: "modes", video, music }, { videoMode: video, musicMode: music });
 }
 
 /** Send the current cam and mix lists to the TV (only when they come from the sheet). */
@@ -565,6 +578,7 @@ function sendResumeSet(s, joined = false) {
   // Joining: the TV already has its lists (its own sheet fetch, or the sender that set it up). This phone's copy may
   // be older, and replacing the TV's lists can drop cams from its pool or switch the cam or mix it plays.
   if (!joined) sendConfigToTv();
+  sendModesToTv(hooks.getLocal(), s);
   sendSettingsToTv(hooks.getLocal(), s); // the phone's saved settings win on a resume and a join too (they never replace the TV's lists)
   // Shuffle only steers the next mix, so it is safe to send on resume: the TV keeps the mix it is playing.
   sendShuffleToTv(hooks.getLocal().shuffle !== false, s);
@@ -797,6 +811,7 @@ function pushChoices() {
   renderRemote();
   const quiet = { silent: true };
   sendConfigToTv(); // first, so the cam filter and picks below refer to the same list on the TV
+  sendModesToTv(local); // before the picks: a cam command for the other mode is ignored by the TV
   sendSettingsToTv(local); // before the cam filter and picks, so the first rotation already follows them
   if (Array.isArray(local.camIds)) send({ type: "cams", ids: local.camIds, skipSleeping: local.skipSleeping !== false, onlyDaytime: !!local.onlyDaytime, silent: true }, quiet);
   // A cast: no cam playing on the phone stays on the phone: the TV starts on its own castable rotation.

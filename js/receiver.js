@@ -7,10 +7,11 @@
 // loading receiver.html?debug=1 (or ?strip=1) instead. The registered receiver URL stays unchanged.
 import { CAMS, MIXES } from "./data.js";
 import { applyConfig, refreshFromSheet, listInfo, parseWebOnly } from "./config.js";
+import { videoRows, musicMixes, effectiveVideoMode, effectiveMusicMode, startSeconds, randomOther, preferLong, END_GUARD_S } from "./modes.js";
 import { camLocalTime, placeLine, rotationPool } from "./localtime.js";
 import { initTelemetry, capture, captureError, receiverTelemetryMessage, flushTelemetry, telemetryActive } from "./telemetry.js";
 
-export const BUILD = "2026-12-06.40"; // shown on the TV; bump on every receiver change
+export const BUILD = "2026-12-12.41"; // shown on the TV; bump on every receiver change
 const NAMESPACE = "urn:x-cast:com.windowseat";
 const CAF_URL = "https://www.gstatic.com/cast/sdk/libs/caf_receiver/v3/cast_receiver_framework.js";
 const YT_URL = "https://www.youtube.com/iframe_api";
@@ -131,6 +132,10 @@ const s = {
   onlyDaytime: false,
   includeWebOnly: true, // BL-31: the phone's "Include web-only cams" (default on); off keeps them out of the automatic rotation
   camView: "whole", // BL-32: "whole" (the whole 16:9 picture, default) or "fill" (the old 112% overscale crop)
+  videoWant: "live", // modes framework (docs/modes.md): what the phone asked for ...
+  musicWant: "chill-rap",
+  videoMode: "live", // ... and what is in effect (a mode with no Library content falls back to live / chill-rap)
+  musicMode: "chill-rap",
   failed: new Set(),
 };
 const log = [];
@@ -151,7 +156,12 @@ function note(type, detail) {
   }
 }
 
-const camById = (id) => CAMS.find((c) => c.id === id) || null;
+/* Modes: a recorded video of the active video mode, shaped like a cam so the one cam pipeline loads it. */
+const trainActive = () => s.videoMode === "train" && videoRows("train").length > 0;
+const asCam = (r) => ({ id: r.id, title: r.title, country: r.country, city: r.city, place: r.city, region: "", type: "", tags: [], channel: r.channel, channelUrl: r.channelUrl, default: true, timezone: "", castable: true, castNote: "", webOnly: false, durationMin: r.durationMin });
+const trainRow = (id) => videoRows("train").find((r) => r.id === id) || null;
+const mixList = () => musicMixes(s.musicMode);
+const camById = (id) => CAMS.find((c) => c.id === id) || (trainRow(id) ? asCam(trainRow(id)) : null);
 /* A cam the sheet's cast column marks "no" (js/config.js parseCastable) never loads on the TV: not in rotation, not as
    the start cam, and a phone request for one is ignored. It still plays on the phone. "web-only" (server-stitched ad
    cams) is castable since the SSDAI embed fix (docs/cast-ssdai.md). */
@@ -161,7 +171,9 @@ const castableById = (id) => isCastable(camById(id));
    the rotation spacing. js/config.js sets cam.webOnly from the sheet's cast column; a stored or phone cam without the
    field is derived from castNote here. Built-in cams are regular. */
 const isWebOnlyCam = (c) => !!c && parseWebOnly(c.castNote ?? c.cast, c.webOnly);
-const mixById = (id) => MIXES.find((m) => m.id === id) || null;
+/* A cam queued before the player was ready only counts when it belongs to the active video mode (a live cam in Train mode would never rotate away). */
+const wantedFitsMode = (id) => (trainActive() ? !!trainRow(id) : !!CAMS.find((c) => c.id === id));
+const mixById = (id) => mixList().find((m) => m.id === id) || null;
 
 /* BL-32: apply the phone's Cam view live: one attribute on <html> that css/receiver.css reads. "whole" is also the state
    before any phone message. */
@@ -194,6 +206,8 @@ function snapshot() {
     onlyDaytime: s.onlyDaytime,
     includeWebOnly: s.includeWebOnly,
     camView: s.camView,
+    videoMode: s.videoMode,
+    musicMode: s.musicMode,
     failedCams: Array.from(s.failed),
     // Pause timeout (receiver owned): true from the warning point until resume, Keep paused or another command.
     pauseWarning: pt.phase === "warning",
@@ -462,6 +476,27 @@ let stall = null; // { at, nudged } while the visible cam is not PLAYING
 let retryTimer = 0;
 let rotateReason = "start";
 let rotateOrigin = "start"; // what started the current swap; a failed candidate's fallback keeps it
+let clampRecheck = null; // {id, start}: a Train start not yet checked against the real length (getDuration was 0 or not ready)
+let clampTimer = 0;
+const CLAMP_POLLS = 10; // once a second
+/* A video can play on with no further state change, so a pending clampRecheck is also polled for a while. */
+function pollClamp(left) {
+  clearTimeout(clampTimer);
+  clampTimer = setTimeout(() => {
+    if (!clampRecheck) return;
+    if (clampRecheck.id !== s.camId) clampRecheck = null;
+    else if (!pending && reportedVid() === clampRecheck.id && clampStart(clampRecheck.id, clampRecheck.start)) clampRecheck = null;
+    else if (left > 1) pollClamp(left - 1);
+  }, 1000);
+}
+/* True once the real duration is known (and the start re-picked if it falls in the last END_GUARD_S). */
+function clampStart(camId, start) {
+  const d = quietly(() => camPlayer.getDuration());
+  if (typeof d !== "number" || !(d > 0)) return false;
+  if (start > d - END_GUARD_S) quietly(() => camPlayer.seekTo(startSeconds(d / 60), true));
+  return true;
+}
+let deferredSeekId = null; // a recording of unknown length loaded while paused: its random start is applied on resume
 let wantedCam = null; // camera requested before the YouTube player was ready
 let awaitingRetry = false; // all cams failed: camTick stays idle until the retry timer fires
 let noCastableIdle = false; // resting because no cam in the list is castable (a new list looks again at once)
@@ -632,6 +667,7 @@ function camToLiveEdge() {
    non-daytime cams when Only daytime is on). If the rules leave nothing, the checked cams are used anyway.
    A cam that falls asleep while on screen is left at the next scheduled swap; a pinned cam never rotates. */
 function pool() {
+  if (trainActive()) return preferLong(videoRows("train").filter((r) => !s.failed.has(r.id))).map(asCam); // recorded videos: no time-of-day or web-only rules
   const picked = s.poolIds && s.poolIds.length ? CAMS.filter((c) => s.poolIds.includes(c.id)) : CAMS.filter((c) => c.default);
   // Web-only cams never rotate on the TV (shuffle start, in-order, time-of-day fallback alike). If every chosen cam is
   // web-only, the castable default cams stand in, then any castable cam; with none at all the pool is empty.
@@ -714,6 +750,7 @@ function stepFrom(list, fromId, dir) {
 function pick(fromId, dir, auto = false) {
   const list = pool();
   if (!list.length) return null;
+  if (trainActive()) return randomOther(list.map((c) => c.id), fromId || s.camId); // never the same video twice in a row
   const first = stepFrom(list, fromId, dir);
   const prevWeb = isWebOnlyCam(camById(fromId)) || isWebOnlyCam(camById(s.camId));
   if (!auto || dir < 0 || !prevWeb || !isWebOnlyCam(camById(first))) return first;
@@ -723,6 +760,12 @@ function pick(fromId, dir, auto = false) {
     cur = stepFrom(list, cur, dir);
   }
   return first;
+}
+
+/* A live cam loads by id only (as always); a recording may start partway. */
+function loadCam(camId, start) {
+  if (start > 0) quietly(() => camPlayer.loadVideoById({ videoId: camId, startSeconds: start }));
+  else quietly(() => camPlayer.loadVideoById(camId));
 }
 
 function beginLoad(camId, reason = "rotate", origin = reason) {
@@ -740,6 +783,8 @@ function beginLoad(camId, reason = "rotate", origin = reason) {
   awaitingRetry = false;
   noCastableIdle = false;
   clearTimeout(retryTimer);
+  clearTimeout(clampTimer);
+  clampRecheck = null;
   const my = ++token;
   rotateReason = reason;
   rotateOrigin = origin;
@@ -749,7 +794,9 @@ function beginLoad(camId, reason = "rotate", origin = reason) {
   // cam is the same video as the one on screen, nothing counts until the player reports a non-PLAYING state for
   // the new load (fresh), because a late PLAYING callback of the old playback looks identical.
   const prevId = reportedVid() || s.camId || "";
-  pending = { camId, prevId, fresh: prevId !== camId, startedAt: Date.now(), loading: false, err5: 0, adSeen: false, lastPatientAt: Date.now(), cardShown: false, mediaAt: Date.now(), mediaSeen: false, noMedia: false, t0: undefined };
+  const row = trainRow(camId);
+  const start = row ? startSeconds(row.durationMin) : 0; // recordings start at a random offset (js/modes.js)
+  pending = { camId, start, prevId, fresh: prevId !== camId, startedAt: Date.now(), loading: false, err5: 0, adSeen: false, lastPatientAt: Date.now(), cardShown: false, mediaAt: Date.now(), mediaSeen: false, noMedia: false, t0: undefined };
   trace = { at: null, states: [], ignoredPlaying: 0, otherVid: undefined, errors: [] };
   stall = null;
   showLoading(false);
@@ -786,7 +833,7 @@ function beginLoad(camId, reason = "rotate", origin = reason) {
       trace.at = Date.now();
       camCycle = { camId, loadAt: trace.at, playedAt: 0, settleMs: webNow ? MUSIC_SETTLE_MS : MUSIC_REGULAR_SETTLE_MS };
       if (!musicPlayer) musicArmFallback(reason);
-      quietly(() => camPlayer.loadVideoById(camId));
+      loadCam(camId, pending.start);
       camMute();
     };
     // A regular cam never waits for the music, except for a fade-out a web-only load already started (it must finish).
@@ -821,6 +868,7 @@ function commitPending() {
   const loadDiag = { ...loadFields(pending), ignored_playing: trace ? intOr(trace.ignoredPlaying, 0) : undefined };
   s.camId = cam.id;
   if (pending.musicRetried) musicFbResolve("recovered");
+  const loadedStart = pending.start || 0;
   pending = null;
   stall = null;
   musicOnCamPlaying();
@@ -830,6 +878,23 @@ function commitPending() {
     pausedRemaining = s.interval * 1000;
     camMute();
     quietly(() => camPlayer.pauseVideo());
+  }
+  const row = trainRow(cam.id);
+  if (row && !row.durationMin && !s.paused) {
+    // No duration in the sheet: it started at 0; now the player knows the length, jump to a random offset in the window.
+    const d = quietly(() => camPlayer.getDuration());
+    const at = typeof d === "number" && d > 0 ? startSeconds(d / 60) : 0;
+    if (at > 0) quietly(() => camPlayer.seekTo(at, true));
+  } else if (row && !row.durationMin && s.paused) deferredSeekId = cam.id; // loaded while paused: seek on resume
+  else {
+    deferredSeekId = null;
+    if (row && loadedStart > 0) {
+      // The sheet's duration_min can be overstated: when the real length says the start is outside the window, re-pick one.
+      if (!clampStart(cam.id, loadedStart)) {
+        clampRecheck = { id: cam.id, start: loadedStart }; // duration not known yet: retry by poll and on a state change
+        pollClamp(CLAMP_POLLS);
+      }
+    }
   }
   setCaption(cam);
   showLowerThird();
@@ -907,10 +972,20 @@ function onCamState(e) {
   const code = e.data;
   if (code === YS.PLAYING || code === YS.BUFFERING) camMute();
   if (code === YS.PLAYING && !s.paused) setPauseCover(false);
+  if (clampRecheck && code === YS.PLAYING && !pending && reportedVid() === s.camId) {
+    if (clampRecheck.id !== s.camId) clampRecheck = null;
+    else if (clampStart(clampRecheck.id, clampRecheck.start)) clampRecheck = null;
+  }
   // BL-32: Whole picture has no crop to hide YouTube's title and end cards, so any settled non-playing state seen outside
   // a pending load (ENDED, PAUSED, CUED, UNSTARTED; never BUFFERING) is covered with the night field until the cam is
   // PLAYING again (lifted above, unless the user paused) or the next cam commits (commitPending lifts it). Fill screen is unchanged.
   if (s.camView === "whole" && !pending && (code === YS.ENDED || code === YS.PAUSED || code === YS.CUED || code === YS.UNSTARTED)) setPauseCover(true);
+  if (code === YS.ENDED && !pending && !s.paused && s.camId && trainRow(s.camId) && trainActive() && reportedVid() === s.camId) {
+    // A recording ended: another random one (never the same twice in a row); pinned replays this one from a new offset.
+    const next = s.pinned ? s.camId : pick(s.camId, 1, true);
+    if (next) beginLoad(next, s.pinned ? "retry" : "rotate");
+    return;
+  }
   if (!(pending && pending.loading)) return;
   // Which video is this callback about? Only the player's reported id says. A blank id, or the id of the cam being
   // replaced, is the previous slot's evidence: it is not traced, not an ad, and never commits the new cam.
@@ -974,7 +1049,7 @@ function onCamError(e) {
             mine.t0 = undefined;
             camMute();
             if (!musicPlayer) musicArmFallback("retry");
-            quietly(() => camPlayer.loadVideoById(camId));
+            loadCam(camId, mine.start);
             camMute();
           };
           // BL-29: a regular cam's reload leaves the music alone; only a web-only cam waits for the music to be gone.
@@ -1104,7 +1179,7 @@ function camTick() {
     }
     return;
   }
-  if (!s.pinned && now >= nextSwapAt) {
+  if (!s.pinned && !trainActive() && now >= nextSwapAt) { // recordings advance when they end, not on the timer
     const next = pick(s.camId, 1, true);
     if (next && next !== s.camId) beginLoad(next);
     else nextSwapAt = now + s.interval * 1000;
@@ -1125,7 +1200,7 @@ function createCamPlayer() {
         camReady = true;
         camMute();
         const list = pool();
-        const wanted = wantedCam && castableById(wantedCam) ? wantedCam : null;
+        const wanted = wantedCam && castableById(wantedCam) && wantedFitsMode(wantedCam) ? wantedCam : null;
         const first = wanted || (list[Math.floor(Math.random() * list.length)] || {}).id;
         if (first) beginLoad(first, wanted ? "cam" : "start");
         else idleNoCastable();
@@ -1205,14 +1280,10 @@ function playMix(id) {
 
 /** Shuffle: a random mix, never the current one twice in a row. Off: the next one in sheet order. */
 function nextMix() {
-  if (s.shuffle && MIXES.length > 1) {
-    let m;
-    do m = MIXES[Math.floor(Math.random() * MIXES.length)];
-    while (m.id === s.mixId);
-    return playMix(m.id);
-  }
-  const i = MIXES.findIndex((m) => m.id === s.mixId);
-  playMix(MIXES[(i + 1) % MIXES.length].id);
+  const mixes = mixList();
+  if (s.shuffle && mixes.length > 1) return playMix(randomOther(mixes.map((m) => m.id), s.mixId));
+  const i = mixes.findIndex((m) => m.id === s.mixId);
+  playMix(mixes[(i + 1) % mixes.length].id);
 }
 
 function onMusicState(e) {
@@ -1236,7 +1307,7 @@ function onMusicError(e) {
   capture("player_error", { player: "music", mix_id: s.mixId, code: e.data, mode: "cast" });
   if (s.paused) return; // paused: Play restarts the mix
   musicErrors++;
-  if (musicErrors >= MIXES.length) {
+  if (musicErrors >= mixList().length) {
     // Every mix failed in a row: wait a minute before trying again.
     musicErrors = 0;
     clearTimeout(musicRetryTimer);
@@ -1556,7 +1627,7 @@ function musicSafetyNet(mine, why) {
     camCycle = { camId: mine.camId, loadAt: now, playedAt: 0, settleMs: MUSIC_SETTLE_MS };
     camMute();
     musicArmFallback("retry");
-    quietly(() => camPlayer.loadVideoById(mine.camId));
+    loadCam(mine.camId, mine.start); // a recording keeps its chosen start offset
     camMute();
   });
   return true;
@@ -1621,8 +1692,9 @@ function applyAudio() {
 }
 
 function prevMix() {
-  const i = MIXES.findIndex((m) => m.id === s.mixId);
-  playMix(MIXES[(i - 1 + MIXES.length) % MIXES.length].id);
+  const mixes = mixList();
+  const i = mixes.findIndex((m) => m.id === s.mixId);
+  playMix(mixes[(i - 1 + mixes.length) % mixes.length].id);
 }
 
 /* Pause or resume the whole feed: the cam and the music. Pin is separate and untouched.
@@ -1659,7 +1731,15 @@ function setPaused(on, { music = true } = {}) {
     }
     if (was) nextSwapAt = Date.now() + pausedRemaining;
     stall = null;
-    if (camReady && s.camId && !pending) camToLiveEdge();
+    if (camReady && s.camId && !pending) {
+      if (deferredSeekId && deferredSeekId === s.camId) {
+        deferredSeekId = null;
+        const d = quietly(() => camPlayer.getDuration());
+        const at = typeof d === "number" && d > 0 ? startSeconds(d / 60) : 0;
+        if (at > 0) quietly(() => camPlayer.seekTo(at, true));
+      }
+      camToLiveEdge();
+    }
   }
   // Cover the cam the moment it pauses; on resume the cover lifts when the cam is PLAYING (see onCamState).
   if (s.paused) setPauseCover(true);
@@ -1787,6 +1867,7 @@ function handle(raw, senderId) {
       break;
     }
     case "cam":
+      if (camById(cmd.id) && !!trainRow(cmd.id) !== trainActive()) break; // a live cam in a recorded mode, or the reverse: ignored
       if (camById(cmd.id) && !castableById(cmd.id)) {
         // Web-only: the TV cannot play it (the phone shows it as Phone only and should not send it). Quietly ignored.
         note("castSkip", { camId: cmd.id, why: "web-only", reason: "phone" });
@@ -1805,6 +1886,13 @@ function handle(raw, senderId) {
       // No restart of the rotation clock: a web-only cam on screen finishes its slot, the next pick uses the new pool.
       if (typeof cmd.includeWebOnly === "boolean") s.includeWebOnly = cmd.includeWebOnly;
       if (cmd.camView === "whole" || cmd.camView === "fill") setCamView(cmd.camView);
+      break;
+    case "modes":
+      // Modes framework: the phone's video and music mode (on connect, on resume and on every change). Applied live, no reload.
+      if (typeof cmd.video === "string") s.videoWant = cmd.video;
+      if (typeof cmd.music === "string") s.musicWant = cmd.music;
+      applyModes();
+      if (!quiet) flash(`${s.videoMode} / ${s.musicMode}`);
       break;
     case "keepPaused":
       // "Keep paused" on the phone: the full timer again, still paused (restarted above). Never resumes.
@@ -2071,8 +2159,37 @@ if (!DEBUG) {
   setDbg({ caf: "debug (off)" });
 }
 
+/* Apply the wanted modes (a mode with no content on this TV falls back). A changed video mode loads a video of the new
+   mode at once; a changed music mode moves to a mix of the new mode when the current one is not in it. */
+function applyModes() {
+  const video = effectiveVideoMode(s.videoWant);
+  const music = effectiveMusicMode(s.musicWant);
+  const videoChanged = video !== s.videoMode;
+  s.videoMode = video;
+  s.musicMode = music;
+  if (wantedCam && !wantedFitsMode(wantedCam)) wantedCam = null;
+  if (!mixById(s.mixId)) {
+    const id = randomOther(mixList().map((m) => m.id), s.mixId);
+    if (id && s.paused) {
+      // Paused stays paused: just cue the replacement.
+      clearTimeout(musicRetryTimer);
+      s.mixId = id;
+      if (musicReady) quietly(() => musicPlayer.cueVideoById(id));
+      showMixTitle();
+    } else if (id) playMix(id);
+  }
+  if (videoChanged && camReady) {
+    token++; // drop callbacks of a load for the other mode
+    pending = null;
+    const id = randomOther(pool().map((c) => c.id), s.camId);
+    if (id) beginLoad(id, "cam");
+    else idleNoCastable();
+  }
+}
+
 /* After the cam or mix list changed: drop vanished picks, keep playing what still exists. */
 function afterListChange() {
+  applyModes(); // the Library may have just arrived: a wanted mode that had no content yet takes effect
   if (s.poolIds) s.poolIds = s.poolIds.filter((id) => camById(id));
   if (!s.poolIds || !s.poolIds.length) s.poolIds = null;
   for (const id of Array.from(s.failed)) if (!camById(id)) s.failed.delete(id);
@@ -2080,10 +2197,10 @@ function afterListChange() {
     if (s.paused) {
       // Paused stays paused: just cue the replacement.
       clearTimeout(musicRetryTimer);
-      s.mixId = MIXES[0].id;
+      s.mixId = mixList()[0].id;
       if (musicReady) quietly(() => musicPlayer.cueVideoById(s.mixId));
       showMixTitle();
-    } else playMix(MIXES[0].id);
+    } else playMix(mixList()[0].id);
   } else showMixTitle();
   // A cam that left the list, or that the sheet now marks web-only, is replaced like a cam that is gone.
   const gone = pending ? !castableById(pending.camId) : s.camId && !castableById(s.camId);
@@ -2109,7 +2226,7 @@ function afterListChange() {
 
 // The TV fetches the sheet itself too; a failure just keeps the saved copy or the built-in list.
 const listStartedAt = Date.now();
-refreshFromSheet().then((r) => {
+refreshFromSheet(undefined, applyModes).then((r) => {
   const listProps = { ok: !!r.ok, source: listInfo.source, ms: Date.now() - listStartedAt, cams: listInfo.cams, mixes: listInfo.mixes };
   if (!r.ok) listProps.error = listError(r.error);
   capture("list_load", listProps);

@@ -1,2 +1,2 @@
 // The single sender build stamp. Keep it equal to BUILD in js/receiver.js and CACHE_VERSION in sw.js.
-export const BUILD = "2026-12-06.40";
+export const BUILD = "2026-12-12.41";
