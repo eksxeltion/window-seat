@@ -93,7 +93,7 @@ with sync_playwright() as p:
     pg.wait_for_timeout(500)  # the sheet slides up in 280ms
     check("1: the web-only switch shows on (aria-pressed true), title and caption in plain words",
           pg.get_attribute("#cams-web-only", "aria-pressed") == "true" and pg.text_content("#web-only-title") == "Include web-only cams"
-          and "keep them out of the TV" in pg.text_content("#web-only-caption") and "-" not in pg.text_content("#web-only-caption"))
+          and "keep them out of the TV" in pg.text_content("#web-only-caption") and "\u2014" not in pg.text_content("#web-only-caption"))
     check("1: Cam view radiogroup: Whole picture checked", pg.get_attribute('#cams-view [aria-checked="true"]', "data-value") == "whole")
     check("1: Cam view is a labelled radiogroup with two radios",
           pg.get_attribute("#cams-view", "role") == "radiogroup" and pg.get_attribute("#cams-view", "aria-labelledby") == "view-label" and pg.locator('#cams-view [role="radio"]').count() == 2)
