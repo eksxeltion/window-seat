@@ -1,4 +1,4 @@
-"""BL-29 safety net (production receiver, build 2026-12-06.40): a REGULAR cam that stalls with a live music player (load
+"""BL-29 safety net (production receiver, build 2026-12-12.41): a REGULAR cam that stalls with a live music player (load
 timeout, then no_media_fast_fail): the music is faded out and destroyed, the cam is retried exactly once, the music returns;
 the retry stalling too goes to the normal skip and the music still returns; one music_fallback event each; a web-only cam
 never uses it. Docs: docs/cast-music-handoff.md. Usage: test_bl29_safety_net.py BASE_URL"""

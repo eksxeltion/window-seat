@@ -1,4 +1,4 @@
-"""BL-31 "Include web-only cams" and BL-32 "Cam view" (build 2026-12-06.40). Docs: docs/design.md (Cast settings).
+"""BL-31 "Include web-only cams" and BL-32 "Cam view" (build 2026-12-12.41). Docs: docs/design.md (Cast settings).
 Phone (390x844, mock Cast sender): defaults, persistence, the Rotation settings rows, radio arrows, no overflow, the
 "settings" command on change / new session / join, the phone's local player size under each view.
 Receiver (production, fake YouTube): Whole picture is the default with no overscale, Fill screen is exactly the old 112%

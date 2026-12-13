@@ -39,7 +39,7 @@
   P.loadVideoById = function (arg) {
     this._rec("loadVideoById", arguments);
     this.vid = typeof arg === "object" && arg ? arg.videoId : arg;
-    this.time = 0;
+    this.time = (typeof arg === "object" && arg && arg.startSeconds) || 0;
     this._set(S.BUFFERING);
     const vid = this.vid;
     setTimeout(() => {
