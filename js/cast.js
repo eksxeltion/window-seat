@@ -23,6 +23,9 @@ let session = null;
 let attempt = null; // telemetry: the Cast tap in progress { id, at, done }
 let remote = { camId: null, camTitle: "", mixId: null, mixTitle: "", pinned: false, interval: 60, volume: 60, muted: false, paused: false, shuffle: true, pauseWarning: false };
 let lastReplyAt = 0; // last state message from the TV
+// The window and music of a set-up TV (its reports, or this phone's own switch): the remote renders from these, never
+// from saved prefs. Empty until the TV is known to be set up.
+let tvModes = { videoMode: null, musicMode: null };
 let confirmed = { camId: null, mixId: null, failed: [] }; // only what the TV itself said (never the optimistic patch)
 let replyTimer = 0;
 let warnedNoReply = false;
@@ -326,7 +329,7 @@ export function remoteVolume(v) {
 
 /** What the TV reports (or the phone just asked for): read only, for the Mix and Cams sheets while casting. */
 export function remoteState() {
-  return { mixId: remote.mixId, mixTitle: remote.mixTitle, volume: remote.volume, muted: !!remote.muted, paused: !!remote.paused, shuffle: remote.shuffle !== false, interval: remote.interval === 30 ? 30 : 60, failedCams: Array.isArray(remote.failedCams) ? remote.failedCams.slice() : [] };
+  return { mixId: remote.mixId, mixTitle: remote.mixTitle, volume: remote.volume, muted: !!remote.muted, paused: !!remote.paused, shuffle: remote.shuffle !== false, ...tvModes, interval: remote.interval === 30 ? 30 : 60, failedCams: Array.isArray(remote.failedCams) ? remote.failedCams.slice() : [] };
 }
 
 /** Shuffle for this session: the TV picks the next mix itself when one ends, so it follows the phone's switch.
@@ -367,6 +370,7 @@ export function sendModesToTv(local = hooks && hooks.getLocal ? hooks.getLocal()
 
 /** A mode switch from the phone while casting: the TV changes video and/or music without a reload. */
 export function remoteModes(video, music) {
+  tvModes = { videoMode: video, musicMode: music };
   act({ type: "modes", video, music }, { videoMode: video, musicMode: music });
 }
 
@@ -454,6 +458,12 @@ function onMessage(_ns, raw) {
   }
   lastReplyAt = Date.now();
   warnedNoReply = false;
+  // The push went out before any reply (timeout): the modes were held back. A fresh TV gets them now, a set-up one keeps its own.
+  if (session && session.__wsModesOwed) {
+    session.__wsModesOwed = false;
+    if (msg.configured !== true) sendOwedModes(session);
+  }
+  if (msg.configured === true) tvModes = { videoMode: msg.videoMode || null, musicMode: msg.musicMode || null };
   if (msg.build) dbg.tvBuild = msg.build;
   remote = { ...remote, ...msg, pauseWarning: msg.pauseWarning === true };
   // An older receiver has no playingMixId: its mixId is the best word it gives.
@@ -474,7 +484,7 @@ function settleInit(s, joined) {
   if (joined) {
     sendResumeSet(s, true);
     if (hooks.onJoin) quietly(() => hooks.onJoin(remote)); // the Cams sheet edits the TV's pool and rules, not the phone's
-  } else pushChoices();
+  } else pushChoices(s.__wsTimedOut);
   // Taps held while asking go out now, after the push, so they win over it.
   const held = s.__wsHeld || [];
   s.__wsHeld = null;
@@ -553,6 +563,7 @@ function leaveRemote() {
   remote = { ...remote, pauseWarning: false, failedCams: [] };
   session = null;
   remoteOn = false;
+  tvModes = { videoMode: null, musicMode: null };
   confirmed = { camId: null, mixId: null, failed: [] };
   dbg.tvBuild = "?";
   tvDebug = {};
@@ -576,6 +587,7 @@ function flushInit(s) {
     s.__wsProbeTimer = setTimeout(() => {
       if (!s.__wsProbe) return;
       s.__wsProbe = false;
+      s.__wsTimedOut = true;
       logEvent(`no TV state in ${PROBE_MS} ms`);
       settleInit(s, false);
     }, PROBE_MS);
@@ -591,7 +603,7 @@ function sendResumeSet(s, joined = false) {
   // Joining: the TV already has its lists (its own sheet fetch, or the sender that set it up). This phone's copy may
   // be older, and replacing the TV's lists can drop cams from its pool or switch the cam or mix it plays.
   if (!joined) sendConfigToTv();
-  sendModesToTv(hooks.getLocal(), s);
+  // No modes here: a resume or a join adopts the TV's window and music (another sender may have changed them).
   sendSettingsToTv(hooks.getLocal(), s); // the phone's saved settings win on a resume and a join too (they never replace the TV's lists)
   // Shuffle only steers the next mix, so it is safe to send on resume: the TV keeps the mix it is playing.
   sendShuffleToTv(hooks.getLocal().shuffle !== false, s);
@@ -629,6 +641,7 @@ function onSessionStarted(s, resumed, via = "event") {
   session = s;
   enterRemote();
   if (!same) {
+    tvModes = { videoMode: null, musicMode: null };
     if (!s.__wsListener) {
       s.__wsListener = true;
       quietly(() => s.addMessageListener(RECEIVER_NAMESPACE, onMessage));
@@ -817,7 +830,7 @@ export function castDebugInfo() {
 }
 
 /** Push the phone's choices to the TV (first connect), then ask for its state. */
-function pushChoices() {
+function pushChoices(timedOut = false) {
   const local = hooks.getLocal();
   const mix = MIXES.find((m) => m.id === local.mixId);
   confirmed = { camId: null, mixId: null, failed: [] };
@@ -825,7 +838,10 @@ function pushChoices() {
   renderRemote();
   const quiet = { silent: true };
   sendConfigToTv(); // first, so the cam filter and picks below refer to the same list on the TV
-  sendModesToTv(local); // before the picks: a cam command for the other mode is ignored by the TV
+  // Before the picks: a cam command for the other mode is ignored by the TV. With no reply yet the TV may be a running
+  // one, so the modes wait for its first state.
+  if (timedOut) session.__wsModesOwed = true;
+  else sendModesToTv(local);
   sendSettingsToTv(local); // before the cam filter and picks, so the first rotation already follows them
   if (Array.isArray(local.camIds)) send({ type: "cams", ids: local.camIds, skipSleeping: local.skipSleeping !== false, onlyDaytime: !!local.onlyDaytime, silent: true }, quiet);
   // A cast: no cam playing on the phone stays on the phone: the TV starts on its own castable rotation.
@@ -837,6 +853,14 @@ function pushChoices() {
   send({ type: "shuffle", value: local.shuffle !== false, silent: true }, quiet); // before mix: the TV knows what comes next
   send({ type: "mix", id: local.mixId, silent: true }, quiet);
   send({ type: "getState" });
+}
+
+/** A fresh TV that answered late: the modes, then the picks that may belong to them. */
+function sendOwedModes(s) {
+  const local = hooks.getLocal();
+  sendModesToTv(local, s);
+  if (local.camId) send({ type: "cam", id: local.camId, silent: true }, { silent: true });
+  send({ type: "mix", id: local.mixId, silent: true }, { silent: true });
 }
 
 /** CAF dispatches SESSION_ENDED while getCurrentSession() still returns the ending session, so a current

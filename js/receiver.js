@@ -11,7 +11,7 @@ import { videoRows, musicMixes, effectiveVideoMode, effectiveMusicMode, startSec
 import { camLocalTime, placeLine, rotationPool } from "./localtime.js";
 import { initTelemetry, capture, captureError, receiverTelemetryMessage, flushTelemetry, telemetryActive } from "./telemetry.js";
 
-export const BUILD = "2026-12-12.42"; // shown on the TV; bump on every receiver change
+export const BUILD = "2026-12-12.43"; // shown on the TV; bump on every receiver change
 const NAMESPACE = "urn:x-cast:com.windowseat";
 const CAF_URL = "https://www.gstatic.com/cast/sdk/libs/caf_receiver/v3/cast_receiver_framework.js";
 const YT_URL = "https://www.youtube.com/iframe_api";
@@ -194,7 +194,7 @@ function snapshot() {
     camTitle: cam ? cam.title : "",
     mixId: s.mixId,
     mixTitle: mix ? mix.en : "",
-    playingMixId, // the last mix that really reached PLAYING: the phone's drawer shows "Opening" until then
+    playingMixId: playingMixId === s.mixId ? playingMixId : null, // the last mix that really reached PLAYING: the phone's drawer shows "Opening" until then
     pinned: s.pinned,
     // True once any sender set up or changed playback: a new phone session then joins instead of pushing its choices.
     configured,
@@ -1292,6 +1292,9 @@ function nextMix() {
 
 function onMusicState(e) {
   if (e.data === YS.PLAYING) {
+    // A late PLAYING of an earlier pick must not confirm the newer one: the player's own video id decides.
+    const vid = quietly(() => musicPlayer.getVideoData().video_id);
+    if (vid && vid !== s.mixId) return;
     if (playingMixId !== s.mixId) {
       playingMixId = s.mixId;
       broadcast();
@@ -1313,13 +1316,15 @@ function onMusicState(e) {
 function onMusicError(e) {
   note("mixError", { mixId: s.mixId, code: e.data });
   capture("player_error", { player: "music", mix_id: s.mixId, code: e.data, mode: "cast" });
-  if (s.paused) return; // paused: Play restarts the mix
+  playingMixId = null; // it is not playing
+  if (s.paused) return broadcast(); // paused: Play restarts the mix
   musicErrors++;
   if (musicErrors >= mixList().length) {
     // Every mix failed in a row: wait a minute before trying again.
     musicErrors = 0;
     clearTimeout(musicRetryTimer);
     musicRetryTimer = setTimeout(nextMix, RETRY_ALL_FAILED_MS);
+    broadcast();
     return;
   }
   nextMix();
@@ -1574,6 +1579,8 @@ function musicAttemptCheck(plan, me) {
   capture("music_rebuild_failed", { cam_id: cam ? cam.camId : undefined, mix_id: s.mixId, attempts: plan.attempt, mode: "cast" });
   note("musicRebuildFailed", { mixId: s.mixId });
   musicPlan = null;
+  playingMixId = null;
+  broadcast();
   renderStrip();
 }
 

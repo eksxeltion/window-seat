@@ -2,7 +2,7 @@
 import { CAMS, MUSIC_CHANNEL, MIXES } from "./data.js";
 import { VIDEO_MODES, MUSIC_MODES, videoRows, musicMixes, videoModeAvailable, musicModeAvailable, effectiveVideoMode, effectiveMusicMode, defaultMusic, wantedMusic, startSeconds, randomOther, preferLong } from "./modes.js";
 import qrcode from "./qr.js";
-import { initCast, castConfigured, remoteModes, sendModesToTv, sendConfigToTv, sendCamsToTv, sendSettingsToTv, isCasting, syncRemoteMode, remoteCmd, remoteMix, remoteCam, remoteVolume, remoteState, castDebugInfo, sendDebugToTv, sendShuffleToTv, telemetryCastState, telemetryCastSessionId, castAvailable, tvConfirmed } from "./cast.js";
+import { initCast, castConfigured, remoteModes, sendConfigToTv, sendCamsToTv, sendSettingsToTv, isCasting, syncRemoteMode, remoteCmd, remoteMix, remoteCam, remoteVolume, remoteState, castDebugInfo, sendDebugToTv, sendShuffleToTv, telemetryCastState, telemetryCastSessionId, castAvailable, tvConfirmed } from "./cast.js";
 import { initDebug, isDebugOn } from "./debug.js";
 import { BUILD } from "./build.js";
 import { CAST_APP, CAST_APP_ID, saveCastApp } from "./cast-config.js";
@@ -159,6 +159,7 @@ const state = {
   shuffle: true, // session-only, like Debug mode: on at every load, never stored
   musicWantsPlay: true,
   musicState: YS.UNSTARTED,
+  playingMixId: null, // the mix the local player has confirmed (PLAYING with that video id)
   musicErrors: 0,
   musicUnavailable: false,
   // ui
@@ -240,9 +241,14 @@ const camById = (id) => CAMS.find((c) => c.id === id) || (recRow(id) ? asCam(rec
 const allMixes = () => [...MIXES, ...MUSIC_MODES.filter((g) => g.id !== "chill-rap").flatMap((g) => musicMixes(g.id))];
 const mixById = (id) => allMixes().find((m) => m.id === id) || null;
 /** The genre the current window plays: its saved pick, else its default; no content (or Holiday outside December) falls back. */
-const windowMusic = () => {
+const localMusic = () => {
   const want = wantedMusic(state.videoMode, state.picks[state.videoMode]?.mode);
   return effectiveMusicMode(musicModeAvailable(want) ? want : defaultMusic(state.videoMode));
+};
+/** While casting to a set-up TV its reported genre wins over this phone's saved pick for the same window. */
+const windowMusic = () => {
+  const tv = isCasting() ? remoteState() : null;
+  return tv && tv.musicMode && tv.videoMode === state.videoMode ? tv.musicMode : localMusic();
 };
 /** The window's saved mix, when it belongs to the genre that plays. */
 const savedMixFor = (mode) => {
@@ -1058,6 +1064,7 @@ function playMix(mixId, { userChoice = false } = {}) {
     return render();
   }
   if (state.feedPaused) resumeCam(); // choosing a mix plays the whole feed again
+  if (mixId !== state.mixId) state.playingMixId = null;
   state.mixId = mixId;
   store.set("mix", mixId);
   state.musicWantsPlay = true;
@@ -1091,6 +1098,9 @@ function nextMix() {
 function onMusicState(s) {
   state.musicState = s;
   if (s === YS.PLAYING) {
+    const vid = quietly(() => musicPlayer.getVideoData().video_id);
+    if (vid && vid !== state.mixId) return render(); // a late report of an earlier pick
+    state.playingMixId = state.mixId;
     if (mixStart && mixStart.mixId === state.mixId) {
       capture("mix_started", { mix_id: state.mixId, shuffle: state.shuffle, user_choice: mixStart.userChoice, mode: "local" });
       mixStart = null;
@@ -1108,8 +1118,9 @@ function onMusicState(s) {
 
 function onMusicError(code) {
   capture("player_error", { player: "music", mix_id: state.mixId, code, mode: "local" });
+  state.playingMixId = null;
   state.musicErrors++;
-  if (state.musicErrors >= MIXES.length) {
+  if (state.musicErrors >= musicMixes(windowMusic()).length) {
     if (!state.musicUnavailable) capture("music_unavailable");
     state.musicUnavailable = true;
     showTapMusic(false);
@@ -1220,7 +1231,9 @@ function savePick(mixId) {
 
 function reshuffleForStart() {
   if (!state.shuffle) return;
-  state.mixId = randomMixId(state.mixId);
+  const mode = windowMusic();
+  state.mixId = savedMixFor(mode) || randomOther(musicMixes(mode).map((m) => m.id), state.mixId) || state.mixId;
+  state.playingMixId = null;
   store.set("mix", state.mixId);
 }
 
@@ -1371,17 +1384,19 @@ function renderMusicPanel() {
   showVolume(el.volume, el.volumeOut, state.volume);
   showVolume(el.mixVolume, el.mixVolumeOut, shown.volume);
   const playing = playingMixId();
+  if (failedMix && (failedMix === playing || failedMix !== shown.mixId)) failedMix = null;
   for (const btn of $$(".mix-btn", el.mixList)) {
     const opening = btn.dataset.id === pendingPick.mix;
-    const current = !opening && btn.dataset.id === (pendingPick.mix ? playing : shown.mixId);
+    const current = !opening && btn.dataset.id === playing;
+    const failed = !opening && !current && btn.dataset.id === failedMix;
     btn.classList.toggle("is-opening", opening);
     btn.classList.toggle("is-current", current);
     if (current) btn.setAttribute("aria-current", "true");
     else btn.removeAttribute("aria-current");
     const mark = $(".mix-playing", btn);
     if (mark) {
-      mark.hidden = !(current || opening);
-      setText(mark, opening ? "Opening" : "Playing");
+      mark.hidden = !(current || opening || failed);
+      setText(mark, opening ? "Opening" : failed ? "Not playing" : "Playing");
     }
   }
 }
@@ -1395,12 +1410,18 @@ function showingCamId() {
 const OPEN_WAIT_MS = 20000;
 const pendingPick = { cam: null, mix: null };
 const pendingTimers = {};
+let failedMix = null; // a picked mix that was never confirmed within the wait
 function setPending(kind, id) {
   clearTimeout(pendingTimers[kind]);
   pendingPick[kind] = id;
-  if (id) pendingTimers[kind] = setTimeout(() => { pendingPick[kind] = null; render(); }, OPEN_WAIT_MS);
+  if (kind === "mix") failedMix = null;
+  if (id) pendingTimers[kind] = setTimeout(() => {
+    pendingPick[kind] = null;
+    if (kind === "mix" && playingMixId() !== id) failedMix = id;
+    render();
+  }, OPEN_WAIT_MS);
 }
-const playingMixId = () => (isCasting() ? tvConfirmed().mixId : !state.started ? state.mixId : state.musicState === YS.PLAYING ? state.mixId : null);
+const playingMixId = () => (isCasting() ? tvConfirmed().mixId : !state.started ? state.mixId : state.playingMixId === state.mixId ? state.mixId : null);
 function settlePending() {
   const cam = pendingPick.cam;
   const failed = cam && (isCasting() ? tvConfirmed().failed.includes(cam) : state.failed.has(cam));
@@ -1787,7 +1808,7 @@ function renderModes() {
 
 /** Store the window and its music; while casting, tell the TV when `send` (the video or genre changed). */
 function applyModeChange(send = true) {
-  state.musicMode = windowMusic();
+  state.musicMode = send ? localMusic() : windowMusic();
   store.set("videoMode", state.videoMode);
   store.set("musicMode", state.musicMode);
   store.set("musicByWindow", state.picks);
@@ -1815,6 +1836,22 @@ function setVideoMode(value) {
     if (musicReady) quietly(() => musicPlayer.cueVideoById({ videoId: mix, startSeconds: 0 }));
     render();
   }
+}
+
+/** The remote follows the TV's window: joined, resumed, or changed by another sender. Nothing is sent. */
+function adoptTvModes() {
+  if (!isCasting()) return;
+  const tv = remoteState();
+  if (!VIDEO_MODES.some((m) => m.id === tv.videoMode)) return;
+  if (tv.videoMode !== state.videoMode) {
+    state.videoMode = tv.videoMode;
+    state.pinned = false;
+    musicTab = null;
+    setPending("cam", null);
+    setPending("mix", null);
+    store.set("videoMode", state.videoMode);
+  }
+  state.musicMode = windowMusic();
 }
 
 function setIntervalTo(sec) {
@@ -2157,11 +2194,14 @@ function rebuildLists() {
   buildCamsPanel();
   buildMusicPanel();
   buildCredits();
-  // The playing mix left the list: switch the player too, keeping play or pause as it was.
-  if (!mixById(state.mixId)) {
-    if (state.musicWantsPlay) playMix(MIXES[0].id);
+  // The playing mix left the list, or the Library has just brought this window's music before anything played:
+  // switch the player too, keeping play or pause as it was.
+  const want = windowMix();
+  const inWindow = musicMixes(windowMusic()).some((m) => m.id === state.mixId);
+  if (want !== state.mixId && (!mixById(state.mixId) || !inWindow || !state.started)) {
+    if (state.started && state.musicWantsPlay && !state.casting) playMix(want);
     else {
-      state.mixId = MIXES[0].id;
+      state.mixId = want;
       store.set("mix", state.mixId);
       if (musicReady) quietly(() => musicPlayer.cueVideoById(state.mixId));
     }
@@ -2201,8 +2241,7 @@ function loadSheetConfig() {
   showListStatus();
   const startedAt = Date.now();
   refreshFromSheet(undefined, () => {
-    rebuildLists(); // the Library arrived or changed: modes, the Mix list and the TV's intent follow
-    if (isCasting()) sendModesToTv();
+    rebuildLists(); // the Library arrived or changed: modes and the Mix list follow (the TV has its own copy)
   }).then((r) => {
     if (r.changed) rebuildLists();
     showListStatus(r.ok ? "" : r.error);
@@ -2668,8 +2707,13 @@ function setupCast() {
     onStart: pauseLocalForCast,
     onEnd: resumeAfterCast,
     // Joined a TV another sender set up: the Cams sheet takes the TV's pool and rules, so one toggle sends only that change.
-    onJoin: (tv) => adoptTvPool(tv),
+    onJoin: (tv) => {
+      adoptTvPool(tv);
+      adoptTvModes();
+      render();
+    },
     onRemoteChange: () => {
+      adoptTvModes();
       settlePending();
       renderVideos();
       renderModes(); // the remote's mode picker exists once Cast has built the remote
@@ -3335,6 +3379,7 @@ function registerServiceWorker() {
 }
 
 function boot() {
+  state.mixId = windowMix(); // the window's own music from the first play (rebuildLists redoes it when the Library arrives)
   buildCamsPanel();
   buildMusicPanel();
   buildCredits();
