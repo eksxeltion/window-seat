@@ -1,7 +1,7 @@
 // Sender side of Google Cast. The phone page starts a session, then becomes a remote for receiver.html.
 import { CAST_APP, CAST_APP_ID, RECEIVER_NAMESPACE } from "./cast-config.js";
 import { CAMS, MIXES } from "./data.js";
-import { listInfo, currentConfig } from "./config.js";
+import { listInfo, currentConfig, LIBRARY } from "./config.js";
 import { BUILD } from "./build.js";
 import { logEvent, isDebugOn, refreshDebug } from "./debug.js";
 import { capture, telemetryMessage, onTelemetryChange } from "./telemetry.js";
@@ -23,6 +23,7 @@ let session = null;
 let attempt = null; // telemetry: the Cast tap in progress { id, at, done }
 let remote = { camId: null, camTitle: "", mixId: null, mixTitle: "", pinned: false, interval: 60, volume: 60, muted: false, paused: false, shuffle: true, pauseWarning: false };
 let lastReplyAt = 0; // last state message from the TV
+let confirmed = { camId: null, mixId: null, failed: [] }; // only what the TV itself said (never the optimistic patch)
 let replyTimer = 0;
 let warnedNoReply = false;
 let hooks = null;
@@ -151,7 +152,9 @@ function send(cmd, opts = {}) {
 }
 
 function setRemoteStatus(text) {
-  if (ui.status) ui.status.textContent = text;
+  if (!ui.status) return;
+  ui.status.textContent = text;
+  ui.status.hidden = text === "Connected"; // the casting pill says it; only problems and waiting get a line
 }
 
 /* Update the phone UI right away; the TV's state reply then confirms or corrects it. */
@@ -227,37 +230,38 @@ function buildRemote() {
   root.innerHTML = `
     <div class="remote-top">
       <h2 class="remote-pill">${icon("i-cast-connected")}<span>Casting to <span id="remote-device"></span></span></h2>
+      <button class="btn btn-ghost remote-stop" type="button" data-cmd="stop">Stop casting</button>
+    </div>
+    <div class="remote-picture">
       <div class="remote-still"><img id="remote-still" alt="" decoding="async" referrerpolicy="no-referrer" hidden></div>
-      <p class="remote-cam" id="remote-cam">Tuning in...</p>
-      <p class="remote-meta" id="remote-meta" hidden></p>
+      <div class="remote-caption">
+        <p class="remote-cam" id="remote-cam">Tuning in...</p>
+        <p class="remote-meta" id="remote-meta" hidden></p>
+      </div>
       <p class="visually-hidden">Music: <span id="remote-mix">...</span></p>
     </div>
     <div class="remote-bottom">
-      <div class="modes" id="remote-modes" hidden></div>
-      <div class="remote-pin-row">
-        <button class="remote-pin" type="button" data-cmd="pin" id="remote-pin" aria-pressed="false">${icon("i-pin")}<span id="remote-pin-label">Pin cam</span></button>
-        <p class="remote-pinned-note" id="remote-pinned-note" hidden>Pinned. Rotation off.</p>
+      <div class="remote-transport">
+        <div class="remote-side"><button class="remote-pin" type="button" data-cmd="pin" id="remote-pin" aria-pressed="false">${icon("i-pin")}<span id="remote-pin-label">Pin cam</span></button></div>
+        <button class="remote-play" type="button" data-cmd="play" id="remote-play">${icon("i-pause")}<span class="visually-hidden">Pause</span></button>
+        <div class="remote-side"><button class="remote-skip" type="button" data-cmd="next">${icon("i-next")}<span id="remote-next-label">Next cam</span></button></div>
       </div>
+      <p class="remote-pinned-note" id="remote-pinned-note" hidden>Pinned. Rotation off.</p>
       <p class="remote-hairline" id="remote-hairline" hidden>${PAUSE_HAIRLINE}</p>
       <div class="remote-pause-warn" id="remote-pause-warn" role="alert" hidden>
         <p id="remote-pause-warn-text">${PAUSE_WARNING}</p>
         <button class="btn" type="button" data-cmd="keep-paused" id="remote-keep-paused">Keep paused</button>
       </div>
-      <div class="remote-transport">
-        <button class="remote-skip" type="button" data-cmd="prev">${icon("i-prev")}<span class="visually-hidden">Previous cam</span></button>
-        <button class="remote-play" type="button" data-cmd="play" id="remote-play">${icon("i-pause")}<span class="visually-hidden">Pause</span></button>
-        <button class="remote-skip" type="button" data-cmd="next">${icon("i-next")}<span class="visually-hidden">Next cam</span></button>
-      </div>
-      <label class="remote-music">${icon("i-music")}<input id="remote-volume" type="range" min="0" max="100" step="5" value="60" aria-label="Music volume"><span aria-hidden="true">Music</span></label>
+      <label class="remote-music">${icon("i-music")}<input id="remote-volume" type="range" min="0" max="100" step="5" value="60" aria-label="Music volume"></label>
+      <div class="modes" id="remote-modes" hidden></div>
       <div class="remote-menus">
-        <button class="btn remote-menu remote-menu-cams" type="button" data-action="open-cams" aria-haspopup="dialog"><span class="remote-menu-title">Cams</span><span class="remote-menu-sub" id="remote-cams-count"></span></button>
-        <button class="btn remote-menu" type="button" data-action="open-music" aria-haspopup="dialog">Mix</button>
+        <button class="remote-menu remote-menu-cams" type="button" data-action="open-cams" id="remote-list-btn" aria-haspopup="dialog"><span class="remote-menu-title" id="remote-list-title">Cams</span><span class="remote-menu-sub" id="remote-cams-count"></span></button>
+        <button class="remote-menu" type="button" data-action="open-music" aria-haspopup="dialog"><span class="remote-menu-title">Music</span><span class="remote-menu-sub" id="remote-music-sub"></span></button>
       </div>
       <div class="remote-foot">
         <p class="remote-status" id="remote-status" role="status">Waiting for the TV...</p>
         <p class="remote-build" id="remote-build" hidden></p>
         <p class="remote-debug" id="remote-debug"></p>
-        <button class="btn btn-ghost remote-stop" type="button" data-cmd="stop">Stop casting</button>
       </div>
     </div>`;
   document.body.append(root);
@@ -298,14 +302,19 @@ function buildRemote() {
   setInterval(() => remoteOn && renderCamMeta(), 30000);
 }
 
+/** What the TV has confirmed it is playing: the picker drawers show "Opening" until this matches. */
+export function tvConfirmed() {
+  return confirmed;
+}
+
 /** Route a phone control to the TV: prev, next, pin, interval, vol-up, vol-down, mute, play, next-mix. */
 export function remoteCmd(name) {
   runCmd(name);
 }
 
-export function remoteMix(id) {
+export function remoteMix(id, title) {
   const m = MIXES.find((x) => x.id === id);
-  act({ type: "mix", id }, { mixId: id, mixTitle: m ? m.en : "", paused: false });
+  act({ type: "mix", id }, { mixId: id, mixTitle: m ? m.en : title || "", paused: false });
 }
 
 /** Music volume from the Mix sheet slider while casting: one absolute value (a state command, safe to resend). */
@@ -328,10 +337,10 @@ export function sendShuffleToTv(on, s = session) {
   send({ type: "shuffle", value: !!on, silent: true }, { silent: true });
 }
 
-export function remoteCam(id) {
+export function remoteCam(id, title) {
   const c = CAMS.find((x) => x.id === id);
   if (c && c.castable === false) return; // cast: no: phone only, never sent to the TV (the receiver would ignore it)
-  act({ type: "cam", id }, { camId: id, camTitle: c ? c.title : "" });
+  act({ type: "cam", id }, { camId: id, camTitle: c ? c.title : title || "" });
 }
 
 /** The phone's rotation pool changed (Cams sheet): checked cam ids plus the session-only time-of-day rules.
@@ -385,8 +394,9 @@ function renderDebug() {
 /* Still, place and local time of the cam on the TV ("Tokyo, Japan · 9:51 AM", or the place alone). */
 function renderCamMeta() {
   const cam = remote.camId ? CAMS.find((c) => c.id === remote.camId) : null;
-  const place = placeLine(cam);
-  const time = camLocalTime(cam);
+  const rec = !cam && remote.camId ? LIBRARY.find((r) => r.kind === "video" && r.id === remote.camId) : null;
+  const place = cam ? placeLine(cam) : rec ? [rec.city, rec.country].filter(Boolean).join(", ") : "";
+  const time = cam ? camLocalTime(cam) : "";
   ui.meta.textContent = place && time ? `${place} · ${time}` : place;
   ui.meta.hidden = !place;
   const id = remote.camId || "";
@@ -446,6 +456,8 @@ function onMessage(_ns, raw) {
   warnedNoReply = false;
   if (msg.build) dbg.tvBuild = msg.build;
   remote = { ...remote, ...msg, pauseWarning: msg.pauseWarning === true };
+  // An older receiver has no playingMixId: its mixId is the best word it gives.
+  confirmed = { camId: msg.camId || null, mixId: ("playingMixId" in msg ? msg.playingMixId : msg.mixId) || null, failed: Array.isArray(msg.failedCams) ? msg.failedCams : [] };
   pauseEndAt = typeof msg.pauseEndsInMs === "number" && msg.paused !== false ? Date.now() + msg.pauseEndsInMs : 0;
   // Play or Keep paused reached the TV in its stop delay: the feed plays or the timer runs again, so no end is coming.
   if (pauseEnded && (msg.paused === false || typeof msg.pauseEndsInMs === "number")) clearPauseEnd("TV state");
@@ -541,6 +553,7 @@ function leaveRemote() {
   remote = { ...remote, pauseWarning: false, failedCams: [] };
   session = null;
   remoteOn = false;
+  confirmed = { camId: null, mixId: null, failed: [] };
   dbg.tvBuild = "?";
   tvDebug = {};
   document.body.classList.remove("casting");
@@ -807,6 +820,7 @@ export function castDebugInfo() {
 function pushChoices() {
   const local = hooks.getLocal();
   const mix = MIXES.find((m) => m.id === local.mixId);
+  confirmed = { camId: null, mixId: null, failed: [] };
   remote = { ...remote, interval: local.interval, volume: local.volume, muted: !!local.muted, mixId: local.mixId, mixTitle: mix ? mix.en : "", pinned: false, paused: false, shuffle: local.shuffle !== false };
   renderRemote();
   const quiet = { silent: true };

@@ -18,8 +18,8 @@
   <!-- Web fonts (Fraunces, Plus Jakarta Sans, Noto Sans JP) are added by js/app.js after load, so a failed or slow
        font request never blocks the page. The CSS stacks fall back to Source Serif 4 and system-ui. Roboto Mono is
        requested only when Debug is turned on. -->
-  <link rel="stylesheet" href="css/style.css?v=2026-12-12.41">
-  <script type="module" src="js/app.js?v=2026-12-12.41"></script>
+  <link rel="stylesheet" href="css/style.css?v=2026-12-12.42">
+  <script type="module" src="js/app.js?v=2026-12-12.42"></script>
 </head>
 <body class="is-starting kbd">
   <!-- Icon sprite: 24px line icons, 2px stroke, round caps and joins. The Cast glyphs are the official Material
@@ -181,13 +181,7 @@
       <span class="sheet-handle" aria-hidden="true"></span>
       <h2 class="settings-title" id="settings-title">Rotation settings</h2>
       <p class="settings-sub" id="settings-sub"></p>
-      <h3 class="settings-label" id="tod-label">Time of day</h3>
-      <div class="segmented segmented-3" id="cams-time-of-day" role="radiogroup" aria-labelledby="tod-label" aria-describedby="tod-help">
-        <button class="seg" type="button" role="radio" aria-checked="false" data-action="time-of-day" data-value="all"><svg class="icon seg-check" aria-hidden="true"><use href="#i-check"></use></svg>All hours</button>
-        <button class="seg" type="button" role="radio" aria-checked="true" data-action="time-of-day" data-value="skip"><svg class="icon seg-check" aria-hidden="true"><use href="#i-check"></use></svg>Skip night</button>
-        <button class="seg" type="button" role="radio" aria-checked="false" data-action="time-of-day" data-value="day"><svg class="icon seg-check" aria-hidden="true"><use href="#i-check"></use></svg>Daytime</button>
-      </div>
-      <p class="settings-help" id="tod-help">Skip night: midnight to 6 AM local sits out. Daytime is 7 AM to 7 PM.</p>
+      <button class="switch cam-switch" type="button" data-action="skip-sleeping" id="cams-skip-night" aria-pressed="true" aria-labelledby="skip-title" aria-describedby="skip-help"><span class="cam-switch-text"><span class="cam-switch-title" id="skip-title">Skip sleeping cams</span><span class="cam-switch-caption" id="skip-help">Cams where it is midnight to 6 AM sit out.</span></span><span class="switch-track"><span class="switch-thumb"></span></span></button>
       <h3 class="settings-label" id="playback-label">Playback</h3>
       <div class="settings-row">
         <div class="settings-row-text">
@@ -224,16 +218,19 @@
     </section>
   </section>
 
+  <div id="sheet-scrim" class="sheet-scrim" data-action="close-panel" hidden></div>
+
   <!-- Mix sheet (v2 / Mix picker): header, Shuffle with its caption, the music volume, a quiet row with Mute, Pause
        and Next mix, then every mix as a typographic row. While casting it drives the TV. -->
   <section id="panel-music" class="panel panel-mix" role="dialog" aria-modal="true" aria-labelledby="music-title" aria-describedby="music-sub" hidden>
     <header class="panel-head">
       <div>
-        <h2 id="music-title">Mix</h2>
+        <h2 id="music-title">Music</h2>
         <p class="cams-count" id="music-sub">Tokyo Chill Lab</p>
       </div>
       <button class="btn btn-ghost btn-done" type="button" data-action="close-panel">Done</button>
     </header>
+    <div class="music-tabs" id="music-tabs" role="tablist" aria-label="Music genre" hidden></div>
     <div class="panel-body mix-body">
       <section class="mix-controls" aria-label="Playback">
         <button class="switch cam-switch mix-shuffle" type="button" data-action="shuffle" id="music-shuffle" aria-pressed="true" aria-labelledby="shuffle-title" aria-describedby="shuffle-hint"><span class="cam-switch-text"><span class="cam-switch-title" id="shuffle-title">Shuffle</span><span class="cam-switch-caption" id="shuffle-hint">On for every session, so it starts somewhere new.</span></span><span class="switch-track"><span class="switch-thumb"></span></span></button>
@@ -249,9 +246,27 @@
           <button class="btn btn-ghost mix-next" type="button" data-action="next-mix" id="music-next">Next mix</button>
         </div>
       </section>
+      <p class="mix-caption" id="music-default"></p>
       <ol class="mix-list" id="mix-list" aria-label="All mixes"></ol>
       <p class="fineprint">Mixes by <a id="music-credit" target="_blank" rel="noopener"></a>.</p>
     </div>
+  </section>
+
+  <!-- Videos drawer: the current window's sheet titles. Tap plays at once; the drawer stays open. -->
+  <section id="panel-videos" class="panel panel-mix panel-videos" role="dialog" aria-modal="true" aria-labelledby="videos-title" aria-describedby="videos-sub" hidden>
+    <span class="sheet-handle" aria-hidden="true"></span>
+    <header class="panel-head">
+      <div>
+        <h2 id="videos-title">Videos</h2>
+        <p class="cams-count" id="videos-sub">Tap a video to try it. Done closes this list.</p>
+      </div>
+      <button class="btn btn-ghost btn-done" type="button" data-action="close-panel">Done</button>
+    </header>
+    <div class="videos-filter">
+      <button class="filter-chip" id="videos-region" type="button" data-action="videos-region" aria-haspopup="menu" aria-expanded="false" hidden><span class="chip-label">Region</span></button>
+      <div class="region-menu" id="videos-region-menu" role="menu" aria-label="Region" hidden></div>
+    </div>
+    <div class="panel-body"><ul class="video-list" id="videos-list"></ul></div>
   </section>
 
   <!-- Send to TV panel -->
@@ -376,7 +391,6 @@
         <svg class="icon" aria-hidden="true"><use href="#i-phone"></use></svg><span>Cast from your phone</span>
       </button>
       <div class="start-ghosts">
-        <button id="start-tv" class="btn btn-ghost" type="button" data-action="open-tv" aria-haspopup="dialog">Open in TV browser</button>
         <button id="start-about" class="btn btn-ghost" type="button" data-action="open-about" aria-haspopup="dialog">About and credits</button>
       </div>
       <p id="start-status" class="start-status" role="status"></p>
