@@ -2,7 +2,7 @@
 import { CAMS, MUSIC_CHANNEL, MIXES } from "./data.js";
 import { VIDEO_MODES, MUSIC_MODES, videoRows, musicMixes, videoModeAvailable, musicModeAvailable, effectiveVideoMode, effectiveMusicMode, defaultMusic, wantedMusic, startSeconds, randomOther, preferLong } from "./modes.js";
 import qrcode from "./qr.js";
-import { initCast, castConfigured, remoteModes, sendConfigToTv, sendCamsToTv, sendSettingsToTv, isCasting, syncRemoteMode, remoteCmd, remoteMix, remoteCam, remoteVolume, remoteState, castDebugInfo, sendDebugToTv, sendShuffleToTv, telemetryCastState, telemetryCastSessionId, castAvailable, tvConfirmed } from "./cast.js";
+import { initCast, castConfigured, remoteModes, resendModesToTv, sendConfigToTv, sendCamsToTv, sendSettingsToTv, isCasting, syncRemoteMode, remoteCmd, remoteMix, remoteCam, remoteVolume, remoteState, castDebugInfo, sendDebugToTv, sendShuffleToTv, telemetryCastState, telemetryCastSessionId, castAvailable, tvConfirmed } from "./cast.js";
 import { initDebug, isDebugOn } from "./debug.js";
 import { BUILD } from "./build.js";
 import { CAST_APP, CAST_APP_ID, saveCastApp } from "./cast-config.js";
@@ -2242,6 +2242,7 @@ function loadSheetConfig() {
   const startedAt = Date.now();
   refreshFromSheet(undefined, () => {
     rebuildLists(); // the Library arrived or changed: modes and the Mix list follow (the TV has its own copy)
+    if (isCasting()) resendModesToTv();
   }).then((r) => {
     if (r.changed) rebuildLists();
     showListStatus(r.ok ? "" : r.error);

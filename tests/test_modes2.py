@@ -81,7 +81,7 @@ with sync_playwright() as p:
         out = [json.loads(m["data"]) if isinstance(m["data"], str) else m["data"] for m in pg.evaluate("()=>__mockCast.sent")]
         return [d for d in out if kind is None or d.get("type") == kind]
 
-    tv = {"type": "state", "configured": True, "build": "2026-12-12.42", "videoMode": "live", "musicMode": "chill-rap", "camId": None, "mixId": None, "playingMixId": None, "volume": 60, "interval": 60}
+    tv = {"type": "state", "configured": True, "build": "2026-12-12.43", "videoMode": "live", "musicMode": "chill-rap", "camId": None, "mixId": None, "playingMixId": None, "volume": 60, "interval": 60}
 
     def reply(pg, **patch):
         tv.update(patch)
@@ -113,7 +113,7 @@ with sync_playwright() as p:
     check("casting: the four window tiles", pg.eval_on_selector_all("#remote-modes .tile", "a=>a.map(e=>e.dataset.value)") == ["live", "train", "drive", "fireplace"])
     html = pg.content()
     check("casting: removed strings are gone", "Phone is a remote" not in html and "confirms each tap" not in html)
-    check("casting: TV build line", pg.text_content("#remote-build") == "TV build 2026-12-12.42")
+    check("casting: TV build line", pg.text_content("#remote-build") == "TV build 2026-12-12.43")
     shot(pg, "1-casting-home")
 
     # ---- night drive
@@ -217,6 +217,78 @@ with sync_playwright() as p:
     other = sorted(DRIVE - {lp.evaluate("()=>__windowSeat.state.currentCamId")})[0]
     lp.click(f'#videos-list [data-id="{other}"]')
     check("local: tap plays with the drawer open, then Playing", wait_until(lp, "(i)=>document.querySelector(`#videos-list [data-id=\"${i}\"] .row-mark`).textContent==='Playing'", 8000, other) and lp.is_visible("#panel-videos"))
+
+    # ---- PR 66 review: join adopts the TV, the remote follows the TV, confirmation by video id
+    jn = page(init=DEC + ";localStorage.setItem('windowSeat.videoMode','\"train\"');localStorage.setItem('windowSeat.musicByWindow',JSON.stringify({train:{mode:'anime-lofi',id:'LofiBbbbb02'}}))")
+    jn.evaluate("()=>__mockCast.start()")
+    jn.wait_for_timeout(300)
+    tv.update(configured=True, videoMode="fireplace", musicMode="holiday", camId="FireAaaaa01", camTitle="Stone hearth", mixId="HolyAaaaa01", playingMixId="HolyAaaaa01")
+    reply(jn)
+    jn.wait_for_timeout(3000)  # past the probe timeout
+    types = [d["type"] for d in sent(jn)]
+    check("join: the phone pushes no modes, mix or cam", not {"modes", "mix", "cam"} & set(types), str(types))
+    check("join: the remote adopts the TV's window", jn.get_attribute('#remote-modes [data-value="fireplace"]', "aria-checked") == "true" and jn.text_content("#remote-list-title") == "Videos")
+    check("join: the remote shows the TV's music", jn.text_content("#remote-music-sub").startswith("Holiday"), jn.text_content("#remote-music-sub"))
+    reply(jn, videoMode="live", musicMode="chill-rap", camId=None, mixId=None, playingMixId=None)
+    check("another sender changes windows: the remote follows", jn.get_attribute('#remote-modes [data-value="live"]', "aria-checked") == "true" and jn.text_content("#remote-list-title") == "Cams" and jn.is_visible("#remote-pin"))
+    check("another sender changes windows: nothing is sent back", not [d for d in sent(jn) if d["type"] in ("modes", "mix", "cam")])
+    reply(jn, videoMode="drive", musicMode="anime-lofi")
+    check("another sender changes music: the Music row follows", jn.text_content("#remote-music-sub").startswith("Anime lo-fi"), jn.text_content("#remote-music-sub"))
+
+    slow = page(init=DEC)
+    slow.evaluate("()=>__mockCast.start()")
+    slow.wait_for_timeout(3300)  # no reply: the phone pushes, but holds its modes
+    check("late TV: no modes pushed before the TV answered", not sent(slow, "modes"))
+    tv.update(configured=True, videoMode="fireplace", musicMode="holiday")
+    reply(slow)
+    check("late set-up TV: modes are never pushed over it", not sent(slow, "modes"))
+
+    # cold start: the window's saved music, once the Library is there
+    cold = page(init=DEC + ";localStorage.setItem('windowSeat.videoMode','\"train\"');localStorage.setItem('windowSeat.musicByWindow',JSON.stringify({train:{mode:'anime-lofi',id:'LofiBbbbb02'}}))")
+    check("cold start: the saved per-window mix is restored", wait_until(cold, "()=>__windowSeat.state.mixId==='LofiBbbbb02'"), cold.evaluate("()=>__windowSeat.state.mixId"))
+    cold.click("#start-btn")
+    check("cold start: the player plays it", wait_until(cold, "()=>__yt.music() && __yt.music().getVideoData().video_id==='LofiBbbbb02' && __yt.music().state===1", 8000))
+    fresh = page(init=DEC + ";localStorage.setItem('windowSeat.videoMode','\"fireplace\"')")
+    check("cold start: no saved pick plays the window's default genre", wait_until(fresh, "()=>__windowSeat.state.mixId.startsWith('Holy')"), fresh.evaluate("()=>__windowSeat.state.mixId"))
+
+    # a wrong-id PLAYING does not confirm; a timeout does not promote
+    slowms = ";(()=>{const st=window.setTimeout;window.setTimeout=(f,ms,...a)=>st(f,ms===20000?1500:ms,...a)})()"
+    lm = page(init=DEC + slowms)
+    lm.click("#start-btn")
+    lm.wait_for_function("()=>__yt.music() && __yt.music().state===1", timeout=8000)
+    lm.click('#btn-next')
+    lm.evaluate("()=>document.querySelector('[data-action=open-music]').click()")
+    target = lm.evaluate("()=>{const p=__yt.music(); p.loadVideoById=()=>{}; const b=[...document.querySelectorAll('#mix-list .mix-btn')].find(b=>b.dataset.id!==__windowSeat.state.mixId); b.click(); p._set(1); return b.dataset.id}")
+    lm.wait_for_timeout(300)
+    check("local: PLAYING of the old video keeps Opening", mark(lm, target) == "Opening", mark(lm, target))
+    lm.wait_for_timeout(1800)
+    check("local: the timeout shows Not playing, never Playing", mark(lm, target) == "Not playing", mark(lm, target))
+
+    cm = page(init=DEC + slowms)
+    cast(cm)
+    cm.click('#remote [data-action="open-music"]')
+    cm.evaluate("()=>document.querySelectorAll('#mix-list .mix-btn')[1].click()")
+    want = sent(cm, "mix")[-1]["id"]
+    tv.update(configured=True, videoMode="live", musicMode="chill-rap", camId=None, mixId=want, playingMixId=None)
+    reply(cm)
+    check("cast: unconfirmed mix stays Opening", mark(cm, want) == "Opening", mark(cm, want))
+    cm.wait_for_timeout(1800)
+    check("cast: the timeout shows Not playing", mark(cm, want) == "Not playing", mark(cm, want))
+    reply(cm, playingMixId=want)
+    check("cast: a late confirmation shows Playing", mark(cm, want) == "Playing", mark(cm, want))
+
+    # receiver: a delayed PLAYING of another video never confirms the newest pick
+    rx = page("/receiver.html?debug=1", viewport=(1920, 1080), scale=1)
+    rx.wait_for_function("()=>__yt.music() && __yt.music().state===1", timeout=15000)
+    ids = rx.evaluate("async()=>(await import('/js/data.js')).MIXES.map(m=>m.id)")
+    a, c = [i for i in ids if i != rx.evaluate("()=>__receiver.state.mixId")][:2]
+    rx.evaluate("([a,c])=>{const p=__yt.music(); p.loadVideoById=()=>{}; p.vid=a; __receiver.send({type:'mix',id:c}); p._set(1)}", [a, c])
+    rx.wait_for_timeout(300)
+    st = rx.evaluate("()=>__receiver.state")
+    check("receiver: wrong-id PLAYING is ignored", st["mixId"] == c and st["playingMixId"] is None, str((st["mixId"], st["playingMixId"])))
+    rx.evaluate("(c)=>{const p=__yt.music(); p.vid=c; p._set(1)}", c)
+    rx.wait_for_timeout(300)
+    check("receiver: the matching id confirms", rx.evaluate("()=>__receiver.state.playingMixId") == c)
 
     check("no page errors", not errs, "; ".join(errs[:3]))
     b.close()

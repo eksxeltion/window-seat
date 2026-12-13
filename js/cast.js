@@ -368,6 +368,17 @@ export function sendModesToTv(local = hooks && hooks.getLocal ? hooks.getLocal()
   send({ type: "modes", video: local.wantVideo || local.videoMode || "live", music: local.wantMusic || local.musicMode || "chill-rap", silent: true }, { silent: true });
 }
 
+function pushModes(local, s) {
+  s.__wsPushedModes = true;
+  sendModesToTv(local, s);
+}
+
+/** The Library has just arrived here: repeat the modes this phone pushed, only while the TV has not yet said it is set
+ *  up (after that its own report is the truth, and another sender may have changed it). */
+export function resendModesToTv() {
+  if (session && session.__wsPushedModes && !session.__wsTvSetUp) sendModesToTv();
+}
+
 /** A mode switch from the phone while casting: the TV changes video and/or music without a reload. */
 export function remoteModes(video, music) {
   tvModes = { videoMode: video, musicMode: music };
@@ -463,7 +474,10 @@ function onMessage(_ns, raw) {
     session.__wsModesOwed = false;
     if (msg.configured !== true) sendOwedModes(session);
   }
-  if (msg.configured === true) tvModes = { videoMode: msg.videoMode || null, musicMode: msg.musicMode || null };
+  if (msg.configured === true) {
+    tvModes = { videoMode: msg.videoMode || null, musicMode: msg.musicMode || null };
+    if (session) session.__wsTvSetUp = true;
+  }
   if (msg.build) dbg.tvBuild = msg.build;
   remote = { ...remote, ...msg, pauseWarning: msg.pauseWarning === true };
   // An older receiver has no playingMixId: its mixId is the best word it gives.
@@ -841,7 +855,7 @@ function pushChoices(timedOut = false) {
   // Before the picks: a cam command for the other mode is ignored by the TV. With no reply yet the TV may be a running
   // one, so the modes wait for its first state.
   if (timedOut) session.__wsModesOwed = true;
-  else sendModesToTv(local);
+  else pushModes(local, session);
   sendSettingsToTv(local); // before the cam filter and picks, so the first rotation already follows them
   if (Array.isArray(local.camIds)) send({ type: "cams", ids: local.camIds, skipSleeping: local.skipSleeping !== false, onlyDaytime: !!local.onlyDaytime, silent: true }, quiet);
   // A cast: no cam playing on the phone stays on the phone: the TV starts on its own castable rotation.
@@ -858,7 +872,7 @@ function pushChoices(timedOut = false) {
 /** A fresh TV that answered late: the modes, then the picks that may belong to them. */
 function sendOwedModes(s) {
   const local = hooks.getLocal();
-  sendModesToTv(local, s);
+  pushModes(local, s);
   if (local.camId) send({ type: "cam", id: local.camId, silent: true }, { silent: true });
   send({ type: "mix", id: local.mixId, silent: true }, { silent: true });
 }

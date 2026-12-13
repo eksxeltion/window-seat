@@ -4,6 +4,7 @@ real receiver.html?debug=1 with a mocked CAF context, and this script relays mes
 Usage: test_join_running.py BASE_URL
 Optional: WS_CAST_JS=/path/to/cast.js serves that file as js/cast.js (to show a case failing against an older sender)."""
 import sys, os, json, time
+from urllib.parse import urlparse, parse_qs
 from playwright.sync_api import sync_playwright
 import os as _os, sys as _sys; _sys.path.insert(0, _os.path.dirname(_os.path.abspath(__file__)))
 import telemetry_guard  # noqa: E402,F401  stubs PostHog and Sentry: tests never reach the real hosts
@@ -170,6 +171,7 @@ with sync_playwright() as p:
     st = tvst(rx)
     print("(b) sent:", [m["type"] for m in msgs])
     check(f"(b) no cam, mix, pin, volume, cams, interval or mute sent ({setup_of(msgs)})", setup_of(msgs) == [])
+    check("(b) a join never pushes the phone's window or music", "modes" not in [m["type"] for m in msgs])
     check("(b) sends the resume set: shuffle and a second getState", [m["type"] for m in msgs].count("shuffle") == 1 and [m["type"] for m in msgs].count("getState") == 2)
     check(f"(b) TV keeps its cam ({st['camId']} vs {tv_cam})", st["camId"] == tv_cam)
     check(f"(b) TV keeps its mix ({st['mixId']})", st["mixId"] == tv_mix)
@@ -244,7 +246,7 @@ with sync_playwright() as p:
     link.pump(1200)
     check(f"(f) phone checks are the TV's pool ({pg.evaluate(CHECKED)} vs {sorted(pool)}, before {len(before)})", pg.evaluate(CHECKED) == sorted(pool))
     rules = pg.evaluate("()=>[__windowSeat.state.skipSleeping, __windowSeat.state.onlyDaytime]")
-    check(f"(f) phone rules are the TV's ({rules})", rules == [False, True])
+    check(f"(f) phone rules are the TV's ({rules})", rules == [False, False])  # one Skip sleeping cams toggle: no Only daytime
     check("(f) adopting sends no cams command", [m["type"] for m in sent(pg)].count("cams") == 0)
     extra = ids["cams"][0]
     pg.evaluate("(id)=>document.querySelector(`#cams-list [data-action=toggle-cam][data-id=\"${id}\"]`).click()", extra)
@@ -252,9 +254,35 @@ with sync_playwright() as p:
     cams = [m for m in sent(pg) if m["type"] == "cams"]
     want = sorted(pool + [extra])
     check(f"(f) one toggle sends the TV's pool plus that cam ({cams and sorted(cams[-1]['ids'])})", len(cams) == 1 and sorted(cams[0]["ids"]) == want
-          and cams[0]["skipSleeping"] is False and cams[0]["onlyDaytime"] is True)
+          and cams[0]["skipSleeping"] is False and cams[0]["onlyDaytime"] is False)
     st = tvst(rx)
-    check(f"(f) TV pool and rules after the toggle ({st['poolIds']}, {st['skipSleeping']}, {st['onlyDaytime']})", sorted(st["poolIds"]) == want and st["skipSleeping"] is False and st["onlyDaytime"] is True)
+    check(f"(f) TV pool and rules after the toggle ({st['poolIds']}, {st['skipSleeping']}, {st['onlyDaytime']})", sorted(st["poolIds"]) == want and st["skipSleeping"] is False and st["onlyDaytime"] is False)
+    rx.close(); pg.context.close()
+
+    # ------------------------------------------------------------ (i) join adopts the TV's window and music
+    csv = {n: open(os.path.join(here, f"fixture_{f}.csv")).read() for n, f in (("Cams", "cams"), ("Mixes", "mixes"), ("Library", "library"))}
+
+    def lists(pg):
+        pg.unroute("**/gviz/tq*")
+        pg.route("**/gviz/tq*", lambda r: r.fulfill(status=200, content_type="text/csv", body=csv.get(parse_qs(urlparse(r.request.url).query).get("sheet", [""])[0], "")))
+
+    rx, pg = tv(), phone()
+    for page in (rx, pg):
+        lists(page)
+    rx.reload(); rx.wait_for_timeout(2500); rx.evaluate(MOCK_CTX)
+    pg.evaluate("()=>{localStorage.setItem('windowSeat.videoMode','\"train\"')}")
+    pg.reload(); pg.wait_for_timeout(2500)
+    rx.evaluate("()=>__receiver.send({type:'modes', video:'fireplace', music:'anime-lofi'}, 'other')")
+    rx.evaluate("()=>__receiver.send({type:'pin', value:false}, 'other')")
+    tv_modes = [tvst(rx)["videoMode"], tvst(rx)["musicMode"]]
+    check(f"(i) the other sender set fireplace with lo-fi ({tv_modes})", tv_modes == ["fireplace", "anime-lofi"])
+    link = Link(pg, rx)
+    pg.evaluate("()=>__mockCast.start()")
+    link.pump(3500)
+    check("(i) no modes pushed", "modes" not in [m["type"] for m in sent(pg)])
+    check("(i) TV keeps its window and music", [tvst(rx)["videoMode"], tvst(rx)["musicMode"]] == tv_modes)
+    check("(i) the remote shows the TV's window", pg.get_attribute('#remote-modes [data-value="fireplace"]', "aria-checked") == "true")
+    check(f"(i) the remote shows the TV's music ({pg.text_content('#remote-music-sub')!r})", pg.text_content("#remote-music-sub").startswith("Anime lo-fi"))
     rx.close(); pg.context.close()
 
     # ------------------------------------------------------------ (g) a tap while the phone asks a fresh TV is not undone by the push
