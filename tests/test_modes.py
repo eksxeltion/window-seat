@@ -157,36 +157,43 @@ with sync_playwright() as p:
     rx_send(rx, {"type": "modes", "video": "live", "music": "chill-rap", "silent": True})
     mixes = rx.evaluate("async(o)=>(await import(o+'/js/data.js')).MIXES.map(m=>m.id)", base)
     check("3: back to chill-rap: a Mixes tab mix again", wait_until(rx, "(m)=>__receiver.state.musicMode==='chill-rap' && m.includes(__receiver.state.mixId)", 6000, mixes))
-    rx_send(rx, {"type": "modes", "video": "drive", "music": "holiday", "silent": True})
+    rx_send(rx, {"type": "modes", "video": "space", "music": "polka", "silent": True})
     rx.wait_for_timeout(300)
-    check("3: modes with no content (drive, holiday) fall back to live / chill-rap", rx.evaluate("()=>[__receiver.state.videoMode, __receiver.state.musicMode]") == ["live", "chill-rap"])
+    check("3: unknown modes fall back to live / chill-rap", rx.evaluate("()=>[__receiver.state.videoMode, __receiver.state.musicMode]") == ["live", "chill-rap"])
     rx_send(rx, {"type": "modes", "video": 5, "music": None, "silent": True})
     check("3: a malformed modes command is harmless", rx.evaluate("()=>[__receiver.state.videoMode, __receiver.state.musicMode]") == ["live", "chill-rap"])
     rx.close()
 
     # ---------------------------------------------------------------- 1, 3, 4: the phone
     pg = phone()
-    check("1: home shows the picker with Live cams and Train ride (no drive: not enabled yet)",
-          pg.is_visible("#modes-home") and pg.evaluate("()=>[...document.querySelectorAll('#modes-home [data-action=video-mode]')].map(b=>b.dataset.value)") == ["live", "train"])
-    check("1: music picker lists chill-rap and anime-lofi (Library rows), not holiday", pg.evaluate("()=>[...document.querySelectorAll('#modes-home [data-action=music-mode]')].map(b=>b.dataset.value)") == ["chill-rap", "anime-lofi"])
-    check("1: defaults are Live cams and Chill rap", pg.evaluate("()=>[...document.querySelectorAll('#modes-home [aria-checked=true]')].map(b=>b.dataset.value)") == ["live", "chill-rap"])
+    check("1: home shows the four window tiles",
+          pg.is_visible("#modes-home") and pg.evaluate("()=>[...document.querySelectorAll('#modes-home [data-action=video-mode]')].map(b=>b.dataset.value)") == ["live", "train", "drive", "fireplace"])
+    CHECKED = "()=>[document.querySelector('#modes-home [aria-checked=true]').dataset.value, __windowSeat.state.musicMode]"
+
+    def pick_music(genre, root="#modes-home"):
+        pg.click(f'{root} [data-action="open-music"]')
+        pg.click(f'#music-tabs [data-value="{genre}"]')
+        pg.locator("#mix-list .mix-btn").first.click()
+        pg.click('#panel-music [data-action="close-panel"]')
+
+    check("1: defaults are Live cams and Chill rap", pg.evaluate(CHECKED) == ["live", "chill-rap"])
     if SHOTS:
         os.makedirs(SHOTS, exist_ok=True)
         pg.screenshot(path=os.path.join(SHOTS, "home-picker.png"))
     pg.click('#modes-home [data-value="train"]')
-    check("1: choosing Train moves music to its default (anime-lofi, the Library has rows)", pg.evaluate("()=>[...document.querySelectorAll('#modes-home [aria-checked=true]')].map(b=>b.dataset.value)") == ["train", "anime-lofi"])
+    check("1: choosing Train moves music to its default (anime-lofi, the Library has rows)", pg.evaluate(CHECKED) == ["train", "anime-lofi"])
     check("4: the choice is stored", pg.evaluate("()=>[localStorage.getItem('windowSeat.videoMode'),localStorage.getItem('windowSeat.musicMode')]") == ['"train"', '"anime-lofi"'])
-    pg.click('#modes-home [data-value="chill-rap"]')
+    pick_music("chill-rap")
     pg.click('#modes-home [data-value="live"]')
     pg.click('#modes-home [data-value="train"]')
-    check("1: an explicit chill-rap choice survives a switch to Train (whose default is anime-lofi)", pg.evaluate("()=>[...document.querySelectorAll('#modes-home [aria-checked=true]')].map(b=>b.dataset.value)") == ["train", "chill-rap"])
-    pg.click('#modes-home [data-value="anime-lofi"]')
+    check("1: Train keeps its own saved chill-rap choice", pg.evaluate(CHECKED) == ["train", "chill-rap"])
+    pick_music("anime-lofi")
     pg.click('#modes-home [data-value="live"]')
-    check("1: an explicit music choice survives a video mode change", pg.evaluate("()=>[...document.querySelectorAll('#modes-home [aria-checked=true]')].map(b=>b.dataset.value)") == ["live", "anime-lofi"])
+    check("1: each window keeps its own music", pg.evaluate(CHECKED) == ["live", "chill-rap"])
     pg.click('#modes-home [data-value="train"]')
     pg.reload()
     pg.wait_for_timeout(1500)
-    check("4: reload restores Train ride and Anime lofi", pg.evaluate("()=>[...document.querySelectorAll('#modes-home [aria-checked=true]')].map(b=>b.dataset.value)") == ["train", "anime-lofi"])
+    check("4: reload restores Train ride and Anime lofi", pg.evaluate(CHECKED) == ["train", "anime-lofi"])
 
     # cast: the saved modes go to the TV on a new session; switching from the remote sends again
     pg.evaluate("()=>__mockCast.start()")
@@ -196,23 +203,18 @@ with sync_playwright() as p:
     s = modes_sent(pg)
     check("3: a new session sends the saved modes (train, anime-lofi)", len(s) >= 1 and s[-1]["video"] == "train" and s[-1]["music"] == "anime-lofi" and s[-1].get("silent") is True, str(s))
     pg.wait_for_selector("#remote:not([hidden])")
-    check("3: the remote shows the same picker", pg.is_visible("#remote-modes") and pg.locator('#remote-modes [aria-checked=true]').count() == 2)
-    pg.set_viewport_size({"width": 412, "height": 915})
-    pg.wait_for_timeout(200)
-    lay = pg.evaluate("()=>{const r=s=>document.querySelector(s).getBoundingClientRect();return {pin:r('#remote-pin').top,half:innerHeight/2,modes:r('#remote-modes').bottom,cams:r('.remote-menus').bottom}}")
-    check("3: at 412x915 the picker sits above the pin chip, which stays in the lower half; Cams and Mix are on screen", lay["modes"] <= lay["pin"] and lay["pin"] > lay["half"] and lay["cams"] <= 915, str(lay))
+    check("3: the remote shows the window tiles", pg.is_visible("#remote-modes") and pg.locator('#remote-modes [aria-checked=true]').count() == 1)
     pg.set_viewport_size({"width": 390, "height": 844})
     n = len(s)
     pg.click('#remote-modes [data-action="video-mode"][data-value="live"]')
     pg.wait_for_timeout(200)
     s = modes_sent(pg)
-    check("3: remote: Video mode switch sends live (music unchanged)", len(s) == n + 1 and s[-1]["video"] == "live" and s[-1]["music"] == "anime-lofi", str(s[n:]))
-    pg.click('#remote-modes [data-action="music-mode"][data-value="chill-rap"]')
-    pg.wait_for_timeout(200)
-    s = modes_sent(pg)
-    check("3: remote: Music mode switch sends chill-rap", len(s) == n + 2 and s[-1]["video"] == "live" and s[-1]["music"] == "chill-rap", str(s[n:]))
+    check("3: remote: a window switch sends live with its own music", len(s) == n + 1 and s[-1]["video"] == "live" and s[-1]["music"] == "chill-rap", str(s[n:]))
     pg.click('#remote-modes [data-action="video-mode"][data-value="train"]')
     pg.wait_for_timeout(200)
+    pick_music("chill-rap", "#remote")
+    s = modes_sent(pg)
+    check("3: remote: a genre pick sends chill-rap", s[-1]["video"] == "train" and s[-1]["music"] == "chill-rap", str(s[n:]))
     if SHOTS:
         pg.screenshot(path=os.path.join(SHOTS, "remote-switch.png"))
     sent = modes_sent(pg)
@@ -246,11 +248,11 @@ with sync_playwright() as p:
         "HTTP 404": 404,
         "header only": '"kind","mode","youtube_id","name","country","city","duration_min","in_rotation","embeddable","channel","channel_url","notes"\n',
         "the Cams CSV (a missing tab can answer with another sheet)": CAMS_CSV,
-        "only rows not in rotation": LIB_CSV.replace('"TRUE","TRUE","Rail', '"FALSE","TRUE","Rail').replace('"TRUE","TRUE","Lofi', '"FALSE","TRUE","Lofi'),
+        "only rows not in rotation": LIB_CSV.replace('"TRUE","TRUE",', '"FALSE","TRUE",'),
     }
     for label, lib in cases.items():
         pg = phone(library=lib)
-        hidden = not pg.is_visible("#modes-home") and pg.locator("#modes-home .seg").count() == 0
+        hidden = not pg.is_visible("#modes-home") and pg.locator("#modes-home .tile").count() == 0
         pg.click("#start-btn")
         played = wait_until(pg, "()=>__windowSeat.currentCamId() && __yt.cam().state===1", 8000)
         check(f"5: {label}: no picker and the phone plays a live cam as before", hidden and played)
@@ -308,7 +310,7 @@ with sync_playwright() as p:
     wait_until(pg, "(n)=>__mockCast.sent.filter(m=>String(typeof m.data==='string'?m.data:JSON.stringify(m.data)).includes('\"modes\"')).length>n", 6000, n)
     s = modes_sent(pg)
     check("P1b: the modes are sent again when the Library arrives", len(s) > n and s[-1]["video"] == "train" and s[-1]["music"] == "anime-lofi", str(s))
-    check("P1b: the picker shows the saved modes once the Library is here", wait_until(pg, "()=>[...document.querySelectorAll('#modes-home [aria-checked=true]')].map(b=>b.dataset.value).join()==='train,anime-lofi'", 4000))
+    check("P1b: the picker shows the saved modes once the Library is here", wait_until(pg, "()=>[...document.querySelectorAll('#modes-home [aria-checked=true]')].map(b=>b.dataset.value).join()==='train' && __windowSeat.state.musicMode==='anime-lofi'", 4000))
     check("P2: while casting in Anime lofi the Mix panel lists the lofi tracks", wait_until(pg, "(l)=>{const ids=[...document.querySelectorAll('#mix-list .mix-btn')].map(b=>b.dataset.id);return ids.length>0&&ids.every(i=>l.includes(i))}", 4000, sorted(LOFI)))
     ctx.close()
 
@@ -318,12 +320,12 @@ with sync_playwright() as p:
     pg = ctx.new_page()
     pg.on("pageerror", lambda e: errs.append(str(e)))
     pg.goto(base + "/index.html")
-    check("P2: with a Library the picker shows", wait_until(pg, "()=>document.querySelector('#modes-home .seg')!==null", 6000))
+    check("P2: with a Library the picker shows", wait_until(pg, "()=>document.querySelector('#modes-home .tile')!==null", 6000))
     ctx.unroute("**/gviz/tq*")
     ctx.route("**/gviz/tq*", sheet(404))
     pg.reload()
     pg.wait_for_function("()=>window.__windowSeat", timeout=6000)
-    check("P2: a 404 Library clears the cached one: no picker", wait_until(pg, "()=>document.querySelectorAll('#modes-home .seg').length===0", 8000))
+    check("P2: a 404 Library clears the cached one: no picker", wait_until(pg, "()=>document.querySelectorAll('#modes-home .tile').length===0", 8000))
     ctx.close()
 
     # ---------------------------------------------------------------- P2 (Kent): a late failed Library must not undo the phone's

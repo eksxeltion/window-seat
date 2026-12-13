@@ -2670,6 +2670,8 @@ function setupCast() {
     // Joined a TV another sender set up: the Cams sheet takes the TV's pool and rules, so one toggle sends only that change.
     onJoin: (tv) => adoptTvPool(tv),
     onRemoteChange: () => {
+      settlePending();
+      renderVideos();
       renderModes(); // the remote's mode picker exists once Cast has built the remote
       renderCamsPanel(); // also the remote's "N in rotation" under Cams, which follows the TV's pool
       if (state.openPanel === "music") renderMusicPanel(); // the Playing row follows the TV

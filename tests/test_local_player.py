@@ -129,8 +129,8 @@ with sync_playwright() as p:
     sb = box(pg, "#start-btn")
     check(f"home: Start watching is a full-width 52px pill ({sb})", sb and abs(sb["height"] - 52) <= 1 and sb["width"] >= 412 - 2 * 24 - 2)
     check("home: Cast to your TV control present with the cast launcher", pg.is_visible(".cast-start") and pg.text_content(".cast-start .cast-label") == "Cast to your TV" and pg.locator(".cast-start google-cast-launcher").count() == 1)
-    check("home: Open in TV browser and About and credits present", pg.is_visible("#start-tv") and pg.text_content("#start-tv") == "Open in TV browser" and pg.is_visible("#start-about") and pg.text_content("#start-about") == "About and credits")
-    order = pg.evaluate("()=>['#right-now','#start-btn','.cast-start','#start-tv','#start-about'].map(s=>document.querySelector(s).getBoundingClientRect().top)")
+    check("home: no Open in TV browser; About and credits present", pg.locator("#start-tv").count() == 0 and pg.is_visible("#start-about") and pg.text_content("#start-about") == "About and credits")
+    order = pg.evaluate("()=>['#right-now','#start-btn','.cast-start','#start-about'].map(s=>document.querySelector(s).getBoundingClientRect().top)")
     check(f"home: hero, Start watching, Cast, then ghost actions in order ({order})", order == sorted(order))
     check("home: Right now hero visible", pg.is_visible("#right-now") and pg.text_content("#right-now-label") == "Right now")
     hero = pg.evaluate("""async()=>{const {CAMS}=await import('/js/data.js'); const lt=await import('/js/localtime.js'); const id=__windowSeat.heroCamId(); const c=CAMS.find(x=>x.id===id);

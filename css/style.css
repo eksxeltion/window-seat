@@ -1365,3 +1365,11 @@ body.is-starting .sheet-scrim { z-index: 54; }
 #remote .remote-menu { flex: none; align-items: flex-start; width: 100%; min-height: 4.5rem; padding: var(--space-8) var(--space-16); border: 0; border-radius: 0; background: var(--color-surface); color: var(--color-ink); text-align: left; cursor: pointer; }
 #remote .remote-menu-sub { display: block; max-width: 100%; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .remote-status[hidden] { display: none; }
+#remote > .remote-picture { margin-left: calc(-1 * var(--space-24)); margin-right: calc(-1 * var(--space-24)); max-width: none; align-self: flex-start; }
+#remote { gap: var(--space-12); }
+#remote .remote-bottom { gap: var(--space-8); }
+#remote .modes { margin: 0; }
+#remote .modes-label { margin: 0 0 var(--space-4); }
+#remote .tiles { gap: var(--space-8); margin: 0; }
+#remote .tile { height: 6.5rem; }
+#remote .remote-menu { min-height: 4rem; }
