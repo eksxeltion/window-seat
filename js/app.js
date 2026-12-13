@@ -1,12 +1,12 @@
 // Window Seat: rotating live cams with Tokyo Chill Lab mixes underneath.
 import { CAMS, MUSIC_CHANNEL, MIXES } from "./data.js";
-import { VIDEO_MODES, MUSIC_MODES, musicMixes, videoModeAvailable, musicModeAvailable, effectiveVideoMode, effectiveMusicMode, musicAfterVideo } from "./modes.js";
+import { VIDEO_MODES, MUSIC_MODES, videoRows, musicMixes, videoModeAvailable, musicModeAvailable, effectiveVideoMode, effectiveMusicMode, defaultMusic, wantedMusic, startSeconds, randomOther, preferLong } from "./modes.js";
 import qrcode from "./qr.js";
-import { initCast, castConfigured, remoteModes, sendModesToTv, sendConfigToTv, sendCamsToTv, sendSettingsToTv, isCasting, syncRemoteMode, remoteCmd, remoteMix, remoteCam, remoteVolume, remoteState, castDebugInfo, sendDebugToTv, sendShuffleToTv, telemetryCastState, telemetryCastSessionId, castAvailable } from "./cast.js";
+import { initCast, castConfigured, remoteModes, resendModesToTv, sendConfigToTv, sendCamsToTv, sendSettingsToTv, isCasting, syncRemoteMode, remoteCmd, remoteMix, remoteCam, remoteVolume, remoteState, castDebugInfo, sendDebugToTv, sendShuffleToTv, telemetryCastState, telemetryCastSessionId, castAvailable, tvConfirmed } from "./cast.js";
 import { initDebug, isDebugOn } from "./debug.js";
 import { BUILD } from "./build.js";
 import { CAST_APP, CAST_APP_ID, saveCastApp } from "./cast-config.js";
-import { refreshFromSheet, listLabel, listInfo } from "./config.js";
+import { refreshFromSheet, listLabel, listInfo, LIBRARY } from "./config.js";
 import { initTelemetry, capture, captureError, setTelemetryEnabled, isTelemetryOn, telemetryForcedOff, onTelemetryChange } from "./telemetry.js";
 import { localTime, camLocalTime, awakeCams, placeLine, partOfDay, isSleeping, rotationPool, DEFAULT_TIME_RULES } from "./localtime.js";
 import { REGIONS, regionOf } from "./regions.js";
@@ -102,8 +102,12 @@ const storedIncludeWebOnly = store.get("includeWebOnly", true) !== false;
 const storedCamView = store.get("camView", "whole") === "fill" ? "fill" : "whole";
 // Modes framework (docs/modes.md): the last chosen modes. Stored as chosen; a mode with no content is resolved at use.
 const storedVideoMode = String(store.get("videoMode", "live"));
-const storedMusicMode = String(store.get("musicMode", "chill-rap"));
-const storedMusicChosen = store.get("musicModeChosen", false) === true; // the user picked a music mode themselves
+// Music is saved per window: { live: { mode, id }, train: ... }. An older explicit choice moves to the last window.
+const storedPicks = (() => {
+  const v = store.get("musicByWindow", null);
+  if (v && typeof v === "object") return v;
+  return store.get("musicModeChosen", false) === true ? { [storedVideoMode]: { mode: String(store.get("musicMode", "chill-rap")) } } : {};
+})();
 const storedLite = store.get("lite", null); // null: the user never chose
 
 const savedInterval = store.get("interval", 60);
@@ -136,8 +140,8 @@ const state = {
   includeWebOnly: storedIncludeWebOnly, // applies to the TV rotation only; the phone's own playback never filters web-only cams
   camView: storedCamView, // "whole" (fit the 16:9 picture) or "fill" (cover, the old crop); the TV follows it too
   videoMode: storedVideoMode,
-  musicMode: storedMusicMode,
-  musicChosen: storedMusicChosen,
+  musicMode: wantedMusic(storedVideoMode, storedPicks[storedVideoMode]?.mode),
+  picks: storedPicks,
   failed: new Set(),
   pinned: false,
   feedPaused: false, // Pause stops the whole feed (cam and music); independent of pinned
@@ -155,6 +159,7 @@ const state = {
   shuffle: true, // session-only, like Debug mode: on at every load, never stored
   musicWantsPlay: true,
   musicState: YS.UNSTARTED,
+  playingMixId: null, // the mix the local player has confirmed (PLAYING with that video id)
   musicErrors: 0,
   musicUnavailable: false,
   // ui
@@ -216,7 +221,7 @@ const el = {
   volumeOut: $("#music-volume-out"),
   mixVolume: $("#mix-volume"),
   mixVolumeOut: $("#mix-volume-out"),
-  panels: { cams: $("#panel-cams"), music: $("#panel-music"), tv: $("#panel-tv"), phone: $("#panel-phone"), about: $("#panel-about") },
+  panels: { cams: $("#panel-cams"), music: $("#panel-music"), tv: $("#panel-tv"), phone: $("#panel-phone"), about: $("#panel-about"), videos: $("#panel-videos") },
 };
 
 const quietly = (fn) => {
@@ -227,8 +232,35 @@ const quietly = (fn) => {
   }
 };
 
-const camById = (id) => CAMS.find((c) => c.id === id) || null;
-const mixById = (id) => MIXES.find((m) => m.id === id) || null;
+/* A recorded video (Library row), shaped like a cam so the one local pipeline loads it. */
+const asCam = (r) => ({ id: r.id, title: r.title, country: r.country, city: r.city, place: r.city, region: "", type: "", tags: [], default: true, timezone: "", castable: true, webOnly: false, durationMin: r.durationMin, recorded: true });
+const recRow = (id) => LIBRARY.find((r) => r.kind === "video" && r.id === id) || null;
+const windowId = () => effectiveVideoMode(state.videoMode);
+const recording = () => windowId() !== "live";
+const camById = (id) => CAMS.find((c) => c.id === id) || (recRow(id) ? asCam(recRow(id)) : null);
+const allMixes = () => [...MIXES, ...MUSIC_MODES.filter((g) => g.id !== "chill-rap").flatMap((g) => musicMixes(g.id))];
+const mixById = (id) => allMixes().find((m) => m.id === id) || null;
+/** The genre the current window plays: its saved pick, else its default; no content (or Holiday outside December) falls back. */
+const localMusic = () => {
+  const want = wantedMusic(state.videoMode, state.picks[state.videoMode]?.mode);
+  return effectiveMusicMode(musicModeAvailable(want) ? want : defaultMusic(state.videoMode));
+};
+/** While casting to a set-up TV its reported genre wins over this phone's saved pick for the same window. */
+const windowMusic = () => {
+  const tv = isCasting() ? remoteState() : null;
+  return tv && tv.musicMode && tv.videoMode === state.videoMode ? tv.musicMode : localMusic();
+};
+/** The window's saved mix, when it belongs to the genre that plays. */
+const savedMixFor = (mode) => {
+  const p = state.picks[state.videoMode];
+  return p && p.mode === mode && musicMixes(mode).some((m) => m.id === p.id) ? p.id : null;
+};
+/** The mix to start the current window with. */
+const windowMix = () => {
+  const mode = windowMusic();
+  const list = musicMixes(mode);
+  return savedMixFor(mode) || (list.some((m) => m.id === state.mixId) ? state.mixId : randomOther(list.map((m) => m.id)) || state.mixId);
+};
 const isEnabled = (id) => {
   if (id in state.enabledOverrides) return state.enabledOverrides[id];
   return !!camById(id)?.default;
@@ -241,6 +273,7 @@ const checkedCams = () => CAMS.filter((c) => isEnabled(c.id));
  *  cam when none is checked. The time-of-day rules then apply to that set (or the set is used anyway when the rules
  *  leave none), the same as the TV does with the ids from tvCamIds(). */
 function rotationCams(now = new Date()) {
+  if (recording()) return preferLong(videoRows(windowId()).filter((r) => !state.failed.has(r.id))).map(asCam);
   const usable = CAMS.filter((c) => !state.failed.has(c.id));
   const checked = usable.filter((c) => isEnabled(c.id));
   return rotationPool(checked.length ? checked : usable, timeRules(), now);
@@ -443,7 +476,9 @@ function loadCam(camId, delay) {
       cp.loadSeq = seq; // load generation: terminal events are only trusted while no newer load was issued
       cp.nudged = false;
       hardMute();
-      quietly(() => cp.player.loadVideoById({ videoId: camId, suggestedQuality: camQuality() }));
+      const row = recRow(camId);
+      const start = row ? startSeconds(row.durationMin) : 0; // recordings start at a random offset
+      quietly(() => cp.player.loadVideoById({ videoId: camId, suggestedQuality: camQuality(), ...(start > 0 ? { startSeconds: start } : {}) }));
       hardMute();
     };
     if (cp.ready) run();
@@ -476,6 +511,7 @@ function isCurrentLoad() {
 function pickCam(fromId, dir = 1) {
   const pool = rotationCams();
   if (!pool.length) return null;
+  if (recording()) return randomOther(pool.map((c) => c.id), fromId);
   if (pool.length === 1) return pool[0].id;
   const n = CAMS.length;
   const start = CAMS.findIndex((c) => c.id === fromId);
@@ -603,7 +639,11 @@ function onCamState(s) {
     setQuality();
   } else if (s === YS.BUFFERING || s === YS.PAUSED) {
     if (!activeStall && watchdogOn()) activeStall = { at: Date.now(), tried: false };
-  } else if (s === YS.ENDED && isCurrentLoad()) failActive("ended");
+  } else if (s === YS.ENDED && isCurrentLoad()) {
+    // A recording that ends is not broken: another one of the same window follows (pinned or not).
+    if (recRow(state.currentCamId)) beginLoad(pickCam(state.currentCamId, 1) || state.currentCamId, 1, 0, "rotate");
+    else failActive("ended");
+  }
 }
 
 // YouTube error codes 2, 5, 100, 101, 150 and 153 all mean the video cannot be played here.
@@ -664,7 +704,7 @@ function tick() {
     }
     return;
   }
-  if (state.pinned || now < state.nextSwapAt) return;
+  if (recording() || state.pinned || now < state.nextSwapAt) return; // recordings change when they end
   const next = pickCam(state.currentCamId, 1);
   if (next && next !== state.currentCamId) beginLoad(next, 1, 0, "rotate");
   else state.nextSwapAt = now + rotateSec() * 1000;
@@ -732,7 +772,7 @@ function watchNow(camId) {
   }
   state.failed.delete(camId);
   setAllFailed(false);
-  if (viaTv(() => remoteCam(camId))) return;
+  if (viaTv(() => remoteCam(camId, camById(camId).title))) return;
   if (state.casting || !state.started) return;
   localCommand("cam");
   if (state.pending ? state.pending.camId === camId : camId === state.currentCamId) return;
@@ -876,7 +916,7 @@ function retryCams() {
 
 function startCams() {
   const checked = checkedCams();
-  const list = rotationPool(checked.length ? checked : CAMS, timeRules());
+  const list = recording() ? rotationCams() : rotationPool(checked.length ? checked : CAMS, timeRules());
   beginLoad(list[Math.floor(Math.random() * list.length)].id, 1, 0, "start");
 }
 
@@ -1013,7 +1053,8 @@ function showTapMusic(on) {
 
 function playMix(mixId, { userChoice = false } = {}) {
   if (!mixById(mixId)) return;
-  if (viaTv(() => remoteMix(mixId))) return;
+  if (userChoice) savePick(mixId);
+  if (viaTv(() => remoteMix(mixId, mixById(mixId).en))) return;
   if (state.feedPaused && !userChoice) {
     // Paused (an error moved to the next mix): cue it, keep everything paused.
     state.mixId = mixId;
@@ -1023,6 +1064,7 @@ function playMix(mixId, { userChoice = false } = {}) {
     return render();
   }
   if (state.feedPaused) resumeCam(); // choosing a mix plays the whole feed again
+  if (mixId !== state.mixId) state.playingMixId = null;
   state.mixId = mixId;
   store.set("mix", mixId);
   state.musicWantsPlay = true;
@@ -1047,14 +1089,18 @@ function playMix(mixId, { userChoice = false } = {}) {
 function nextMix() {
   if (viaTv(() => remoteCmd("next-mix"))) return;
   // Shuffle: a random mix, never the same one twice in a row. Off: the next one in sheet order.
-  if (state.shuffle) return playMix(randomMixId(state.mixId));
-  const i = MIXES.findIndex((m) => m.id === state.mixId);
-  playMix(MIXES[(i + 1) % MIXES.length].id);
+  const list = musicMixes(windowMusic());
+  if (state.shuffle) return playMix(randomOther(list.map((m) => m.id), state.mixId));
+  const i = list.findIndex((m) => m.id === state.mixId);
+  playMix(list[(i + 1) % list.length].id);
 }
 
 function onMusicState(s) {
   state.musicState = s;
   if (s === YS.PLAYING) {
+    const vid = quietly(() => musicPlayer.getVideoData().video_id);
+    if (vid !== state.mixId) return render(); // no id, or another one: not a confirmation // a late report of an earlier pick
+    state.playingMixId = state.mixId;
     if (mixStart && mixStart.mixId === state.mixId) {
       capture("mix_started", { mix_id: state.mixId, shuffle: state.shuffle, user_choice: mixStart.userChoice, mode: "local" });
       mixStart = null;
@@ -1072,8 +1118,9 @@ function onMusicState(s) {
 
 function onMusicError(code) {
   capture("player_error", { player: "music", mix_id: state.mixId, code, mode: "local" });
+  state.playingMixId = null;
   state.musicErrors++;
-  if (state.musicErrors >= MIXES.length) {
+  if (state.musicErrors >= musicMixes(windowMusic()).length) {
     if (!state.musicUnavailable) capture("music_unavailable");
     state.musicUnavailable = true;
     showTapMusic(false);
@@ -1174,9 +1221,20 @@ function toggleShuffle() {
 }
 
 /** A new local start (Home, or back from casting) with shuffle on gets a fresh random mix, from the beginning. */
+/** A tapped mix is this window's music from now on; a new genre also goes to the TV (before the mix command). */
+function savePick(mixId) {
+  const genre = MUSIC_MODES.find((g) => musicMixes(g.id).some((m) => m.id === mixId))?.id || "chill-rap";
+  const changed = genre !== windowMusic();
+  state.picks[state.videoMode] = { mode: genre, id: mixId };
+  applyModeChange(changed);
+}
+
 function reshuffleForStart() {
-  if (!state.shuffle) return;
-  state.mixId = randomMixId(state.mixId);
+  const mode = windowMusic();
+  const ids = musicMixes(mode).map((m) => m.id);
+  // The window's saved mix, else a random one (shuffle on), else the current one if it belongs to the window.
+  state.mixId = savedMixFor(mode) || (state.shuffle ? randomOther(ids, state.mixId) : ids.includes(state.mixId) ? state.mixId : ids[0]) || state.mixId;
+  state.playingMixId = null;
   store.set("mix", state.mixId);
 }
 
@@ -1281,7 +1339,17 @@ function render() {
   // "Tuning in" indicator while no cam is on screen
   el.tuning.hidden = !(state.started && !state.allFailed && covered && (!state.currentCamId || (state.pending && state.pending.fails > 0)));
 
+  settlePending();
   renderCamsPanel();
+  renderVideos();
+  // The local player's picker button follows the window: Cams, or Videos for a recording (no Pin there).
+  const rec = recording();
+  const listBtn = $('[data-action="open-cams"], [data-action="open-videos"]', el.bar);
+  if (listBtn) {
+    listBtn.dataset.action = rec ? "open-videos" : "open-cams";
+    setText(listBtn, rec ? "Videos" : "Cams");
+  }
+  el.pinPill.hidden = rec;
 
   renderMusicPanel();
   syncChrome();
@@ -1305,6 +1373,7 @@ function showVolume(input, out, value) {
 
 /* Mix sheet: Shuffle, the music volume, Mute, Pause, Next mix, and every mix with one Playing row (the TV's mix while casting). */
 function renderMusicPanel() {
+  renderTabs();
   if (el.mixList.dataset.key !== panelMixes().map((m) => m.id).join(",")) {
     el.mixList.textContent = "";
     buildMusicPanel();
@@ -1315,19 +1384,145 @@ function renderMusicPanel() {
   setText($("#music-play"), shown.paused ? "Play" : "Pause");
   showVolume(el.volume, el.volumeOut, state.volume);
   showVolume(el.mixVolume, el.mixVolumeOut, shown.volume);
+  const playing = playingMixId();
+  if (failedMix && (failedMix === playing || failedMix !== shown.mixId)) failedMix = null;
   for (const btn of $$(".mix-btn", el.mixList)) {
-    const current = btn.dataset.id === shown.mixId;
+    const opening = btn.dataset.id === pendingPick.mix;
+    const current = !opening && btn.dataset.id === playing;
+    const failed = !opening && !current && btn.dataset.id === failedMix;
+    btn.classList.toggle("is-opening", opening);
     btn.classList.toggle("is-current", current);
     if (current) btn.setAttribute("aria-current", "true");
     else btn.removeAttribute("aria-current");
     const mark = $(".mix-playing", btn);
-    if (mark) mark.hidden = !current;
+    if (mark) {
+      mark.hidden = !(current || opening || failed);
+      setText(mark, opening ? "Opening" : failed ? "Not playing" : "Playing");
+    }
   }
 }
 
 /** The cam on screen right now: the TV's current cam while casting (local playback is stopped then), else the local one. */
 function showingCamId() {
-  return isCasting() ? castDebugInfo().now.camId || null : state.currentCamId;
+  return isCasting() ? tvConfirmed().camId : state.currentCamId;
+}
+
+/* ---- picker drawers: a tapped row is "Opening" until the player (the TV's report while casting) has it ---- */
+const OPEN_WAIT_MS = 20000;
+const pendingPick = { cam: null, mix: null };
+const pendingTimers = {};
+let failedMix = null; // a picked mix that was never confirmed within the wait
+function setPending(kind, id) {
+  clearTimeout(pendingTimers[kind]);
+  pendingPick[kind] = id;
+  if (kind === "mix") failedMix = null;
+  if (id) pendingTimers[kind] = setTimeout(() => {
+    pendingPick[kind] = null;
+    if (kind === "mix" && playingMixId() !== id) failedMix = id;
+    render();
+  }, OPEN_WAIT_MS);
+}
+const playingMixId = () => (isCasting() ? tvConfirmed().mixId : !state.started ? state.mixId : state.playingMixId === state.mixId ? state.mixId : null);
+function settlePending() {
+  const cam = pendingPick.cam;
+  const failed = cam && (isCasting() ? tvConfirmed().failed.includes(cam) : state.failed.has(cam));
+  if (cam && (failed || (cam === showingCamId() && (isCasting() || !state.pending)))) setPending("cam", null);
+  if (pendingPick.mix && pendingPick.mix === playingMixId()) setPending("mix", null);
+}
+
+/* The remote's first row: Cams for Live cams, Videos (the current title) for a recorded window. Its Music row. */
+function renderRemoteRows(camCount) {
+  const btn = $("#remote-list-btn");
+  if (!btn) return;
+  const rec = recording();
+  btn.dataset.action = rec ? "open-videos" : "open-cams";
+  setText($("#remote-list-title"), rec ? "Videos" : "Cams");
+  setText($("#remote-cams-count"), rec ? camById(showingCamId())?.title || "Tuning in..." : camCount);
+  const genre = MUSIC_MODES.find((g) => g.id === windowMusic());
+  const mix = mixById(remoteState().mixId);
+  setText($("#remote-music-sub"), [genre?.label, mix?.en].filter(Boolean).join(", "));
+  $("#remote-pin").parentElement.classList.toggle("is-hidden", rec);
+  setText($("#remote-next-label"), rec ? "Next video" : "Next cam");
+}
+
+/* ---- Videos drawer: the window's sheet titles; City, Country and a Region filter for Train ride and Night drive. ---- */
+const videosUI = { region: "", menu: false };
+const videoRegion = (r) => (r.country ? regionOf(r) : "");
+function renderVideos() {
+  const list = $("#videos-list");
+  const mode = windowId();
+  const rows = mode === "live" ? [] : videoRows(mode);
+  const filterable = mode === "train" || mode === "drive";
+  const regions = filterable ? REGIONS.filter((g) => rows.some((r) => videoRegion(r) === g)) : [];
+  if (!regions.includes(videosUI.region)) videosUI.region = "";
+  setText($("#videos-title"), VIDEO_MODES.find((m) => m.id === mode)?.label || "Videos");
+  const chip = $("#videos-region");
+  chip.hidden = !regions.length;
+  chip.classList.toggle("is-active", !!videosUI.region);
+  chip.setAttribute("aria-expanded", String(videosUI.menu));
+  setText($(".chip-label", chip), videosUI.region ? `Region: ${videosUI.region}` : "Region");
+  const menu = $("#videos-region-menu");
+  menu.hidden = !videosUI.menu || !regions.length;
+  const menuKey = `${regions.join()}|${videosUI.region}`;
+  if (menu.dataset.key !== menuKey) {
+    menu.dataset.key = menuKey;
+    menu.textContent = "";
+    for (const g of ["", ...regions]) {
+      const b = document.createElement("button");
+      b.type = "button";
+      b.className = "region-item";
+      b.setAttribute("role", "menuitemradio");
+      b.setAttribute("aria-checked", String(g === videosUI.region));
+      b.dataset.action = "videos-region-pick";
+      b.dataset.value = g;
+      b.textContent = g || "All regions";
+      menu.append(b);
+    }
+  }
+  const key = JSON.stringify(rows.map((r) => [r.id, r.title, r.city, r.country]));
+  if (list.dataset.key !== `${mode}${key}`) {
+    list.dataset.key = `${mode}${key}`;
+    list.textContent = "";
+    for (const r of rows) {
+      const li = document.createElement("li");
+      const b = document.createElement("button");
+      b.type = "button";
+      b.className = "video-btn";
+      b.dataset.action = "play-video";
+      b.dataset.id = r.id;
+      const text = document.createElement("span");
+      text.className = "video-text";
+      const title = document.createElement("span");
+      title.className = "video-title";
+      title.textContent = r.title;
+      text.append(title);
+      const place = [r.city, r.country].filter(Boolean).join(", ");
+      if (filterable && place) {
+        const sub = document.createElement("span");
+        sub.className = "video-sub";
+        sub.textContent = place;
+        text.append(sub);
+      }
+      const mark = document.createElement("span");
+      mark.className = "row-mark";
+      mark.setAttribute("role", "status");
+      b.append(text, mark);
+      li.append(b);
+      list.append(li);
+    }
+  }
+  const current = showingCamId();
+  for (const b of $$(".video-btn", list)) {
+    const r = recRow(b.dataset.id);
+    b.parentElement.hidden = !!videosUI.region && (!r || videoRegion(r) !== videosUI.region);
+    const opening = b.dataset.id === pendingPick.cam;
+    const playing = !opening && b.dataset.id === current;
+    b.classList.toggle("is-current", playing);
+    b.classList.toggle("is-opening", opening);
+    if (playing) b.setAttribute("aria-current", "true");
+    else b.removeAttribute("aria-current");
+    setText($(".row-mark", b), opening ? "Opening" : playing ? "Playing" : "");
+  }
 }
 
 /* Cams sheet (Rams v1, docs/design.md "Cam picker"): the header count, Now playing with jump-to, filter chips, one flat
@@ -1395,8 +1590,7 @@ function renderCamsPanel(now = new Date()) {
   else count = `${pool.size} in rotation${asleep ? `. ${asleep} asleep.` : ""}`;
   setText($("#cams-count"), count);
   // The remote's Cams button says the same number.
-  const remoteCount = $("#remote-cams-count");
-  if (remoteCount) setText(remoteCount, checked.length ? `${pool.size} in rotation` : "Every cam");
+  renderRemoteRows(checked.length ? `${pool.size} in rotation` : "Every cam");
 
   renderNowPlaying(showing, now);
 
@@ -1452,9 +1646,11 @@ function renderCamsPanel(now = new Date()) {
     $(".phone-mark", row).hidden = !phoneOnly;
     const badge = $(".badge", row);
     const failedNow = reason === "Unavailable right now";
-    badge.hidden = !(current || failedNow);
-    badge.className = "badge " + (failedNow ? "badge-failed" : "badge-now");
-    badge.textContent = failedNow ? "Unavailable right now" : "Playing";
+    const opening = id === pendingPick.cam;
+    badge.hidden = !(current || failedNow || opening);
+    badge.className = "badge " + (opening ? "badge-opening" : failedNow ? "badge-failed" : "badge-now");
+    badge.textContent = opening ? "Opening" : failedNow ? "Unavailable right now" : "Playing";
+    row.classList.toggle("is-opening", opening);
     setText($(".cam-clock", row), camLocalTime(cam, now));
     $(".sleep-mark", row).hidden = !asleepNow || !!reason;
   }
@@ -1520,16 +1716,12 @@ function renderFilterChips() {
   }
 }
 
-/* Rotation settings: Time of day (one control), Change cam every, and Lite mode for local play only. */
-const timeOfDay = () => (state.onlyDaytime ? "day" : state.skipSleeping ? "skip" : "all");
-const TIME_OF_DAY = { all: { skipSleeping: false, onlyDaytime: false }, skip: { skipSleeping: true, onlyDaytime: false }, day: { skipSleeping: true, onlyDaytime: true } };
-
+/* Rotation settings: Skip sleeping cams (one toggle), Change cam every, and Lite mode for local play only. */
 function renderSettings(casting = isCasting()) {
   setText($("#settings-sub"), casting ? "Applies to the TV while casting." : "Applies to this phone.");
-  const tod = timeOfDay();
   for (const b of $$('[data-action="cam-view"]')) b.setAttribute("aria-checked", String(b.dataset.value === state.camView));
   for (const b of $$('[data-action="web-only"]')) b.setAttribute("aria-pressed", String(state.includeWebOnly));
-  for (const b of $$('[data-action="time-of-day"]')) b.setAttribute("aria-checked", String(b.dataset.value === tod));
+  for (const b of $$('[data-action="skip-sleeping"]')) b.setAttribute("aria-pressed", String(state.skipSleeping));
   const lockedByLite = state.lite && !casting;
   const sec = casting ? remoteState().interval : rotateSec();
   for (const b of $$('[data-action="set-interval"]')) {
@@ -1557,11 +1749,8 @@ function radioArrow(radio, dir) {
   next.click();
 }
 
-function setTimeOfDay(value) {
-  const want = TIME_OF_DAY[value];
-  if (!want || timeOfDay() === value) return;
-  state.skipSleeping = want.skipSleeping;
-  state.onlyDaytime = want.onlyDaytime;
+function toggleSkipSleeping() {
+  state.skipSleeping = !state.skipSleeping;
   poolChanged("time_rule");
 }
 
@@ -1586,52 +1775,84 @@ function setCamView(value) {
   renderSettings();
 }
 
-/* Modes framework: Video mode (Live cams, Train ride) and Music mode. They change what the TV plays; the phone's own
-   local player stays on live cams. Choosing a video mode moves music to that mode's default unless the user has chosen a
-   music mode themselves (musicChosen). Only modes with content are offered; with none besides live and chill rap the
-   picker is hidden and the app is as it was. */
-function modesHtml() {
-  const group = (label, list, current, action, ok) => {
-    const opts = list.filter((m) => ok(m.id));
-    if (opts.length < 2) return "";
-    const btns = opts.map((m) => `<button class="seg" type="button" role="radio" aria-checked="${m.id === current}" tabindex="${m.id === current ? 0 : -1}" data-action="${action}" data-value="${m.id}">${m.label}</button>`).join("");
-    return `<div class="modes-group"><p class="modes-label">${label}</p><div class="segmented" role="radiogroup" aria-label="${label}">${btns}</div></div>`;
-  };
-  return group("Video mode", VIDEO_MODES, effectiveVideoMode(state.videoMode), "video-mode", videoModeAvailable) + group("Music mode", MUSIC_MODES, effectiveMusicMode(state.musicMode), "music-mode", musicModeAvailable);
+/* Windows: four tiles (Home and the casting remote) and each window's own music. Shown only when the Library has a
+   recorded window; a window with no rows is disabled. Home also has the Music row with Change. */
+const TILES = { live: ["live", "Windows onto the world"], train: ["train", "Watch the line go by"], drive: ["night", "Big cities after dark"], fireplace: ["fire", "A fire to sit with"] };
+
+function modesHtml(home) {
+  if (!VIDEO_MODES.some((m) => m.id !== "live" && videoModeAvailable(m.id))) return "";
+  const current = windowId();
+  const tiles = VIDEO_MODES.map((m) => `<button class="tile" type="button" role="radio" aria-checked="${m.id === current}" data-action="video-mode" data-value="${m.id}"${videoModeAvailable(m.id) ? "" : " disabled"}><img src="/icons/windows/${TILES[m.id][0]}.jpg" alt=""><span class="tile-text"><span class="tile-title">${m.label}</span><span class="tile-sub">${TILES[m.id][1]}</span></span></button>`).join("");
+  let html = `<p class="modes-label">Window</p><div class="tiles" role="radiogroup" aria-label="Window">${tiles}</div>`;
+  if (home) {
+    const genre = windowMusic();
+    const label = MUSIC_MODES.find((g) => g.id === genre).label;
+    const name = VIDEO_MODES.find((m) => m.id === current).label;
+    const note = genre === defaultMusic(current) ? `Default for ${name}` : `Saved for ${name}`;
+    html += `<p class="modes-label">Music</p><button class="music-row" type="button" data-action="open-music" aria-haspopup="dialog"><span class="music-row-text"><span class="music-row-title">${label}</span><span class="music-row-sub">${note}</span></span><span class="music-row-change">Change</span></button>`;
+  }
+  return html;
 }
 
 function renderModes() {
-  const html = modesHtml();
   for (const box of $$(".modes")) {
+    const html = modesHtml(box.id === "modes-home");
     if (box.dataset.html !== html) {
+      const focused = box.contains(document.activeElement) ? document.activeElement.dataset.value : null;
       box.innerHTML = html;
       box.dataset.html = html;
+      if (focused) $(`[data-value="${focused}"]`, box)?.focus();
     }
     box.hidden = !html;
   }
 }
 
-function applyModeChange() {
+/** Store the window and its music; while casting, tell the TV when `send` (the video or genre changed). */
+function applyModeChange(send = true) {
+  state.musicMode = send ? localMusic() : windowMusic();
   store.set("videoMode", state.videoMode);
   store.set("musicMode", state.musicMode);
-  store.set("musicModeChosen", state.musicChosen);
-  if (isCasting()) remoteModes(effectiveVideoMode(state.videoMode), effectiveMusicMode(state.musicMode));
+  store.set("musicByWindow", state.picks);
+  if (send && isCasting()) remoteModes(windowId(), state.musicMode);
   renderModes();
-  renderMusicPanel(); // the Mix list follows the music mode while casting
+  render();
 }
 
 function setVideoMode(value) {
-  if (!videoModeAvailable(value) || effectiveVideoMode(state.videoMode) === value) return;
+  if (!videoModeAvailable(value) || windowId() === value) return;
   state.videoMode = value;
-  state.musicMode = musicAfterVideo(value, state.musicChosen, effectiveMusicMode(state.musicMode));
+  state.pinned = false;
+  musicTab = null;
+  setPending("cam", null);
+  setPending("mix", null);
   applyModeChange();
+  const saved = savedMixFor(state.musicMode);
+  if (isCasting()) {
+    if (saved) remoteMix(saved, mixById(saved).en);
+    return;
+  }
+  const mix = windowMix();
+  if (mix !== state.mixId) {
+    state.mixId = mix;
+    if (musicReady) quietly(() => musicPlayer.cueVideoById({ videoId: mix, startSeconds: 0 }));
+    render();
+  }
 }
 
-function setMusicMode(value) {
-  if (!musicModeAvailable(value) || effectiveMusicMode(state.musicMode) === value) return;
-  state.musicMode = value;
-  state.musicChosen = true;
-  applyModeChange();
+/** The remote follows the TV's window: joined, resumed, or changed by another sender. Nothing is sent. */
+function adoptTvModes() {
+  if (!isCasting()) return;
+  const tv = remoteState();
+  if (!VIDEO_MODES.some((m) => m.id === tv.videoMode)) return;
+  if (tv.videoMode !== state.videoMode) {
+    state.videoMode = tv.videoMode;
+    state.pinned = false;
+    musicTab = null;
+    setPending("cam", null);
+    setPending("mix", null);
+    store.set("videoMode", state.videoMode);
+  }
+  state.musicMode = windowMusic();
 }
 
 function setIntervalTo(sec) {
@@ -1894,8 +2115,38 @@ function buildCamRow(cam, index) {
   return li;
 }
 
-/** The Mix panel list: while casting, the TV's effective music mode (Anime lofi lists its own tracks); else the Mixes tab. */
-const panelMixes = () => (isCasting() ? musicMixes(effectiveMusicMode(state.musicMode)) : MIXES);
+/* The Music drawer: one tab per genre with content (Holiday only in December), the active tab's mixes below. */
+let musicTab = null; // null: follow the genre the window plays
+const genres = () => MUSIC_MODES.filter((g) => musicModeAvailable(g.id));
+const tabNow = () => (genres().some((g) => g.id === musicTab) ? musicTab : windowMusic());
+const panelMixes = () => musicMixes(tabNow());
+function renderTabs() {
+  const box = $("#music-tabs");
+  const list = genres();
+  const on = tabNow();
+  box.hidden = list.length < 2;
+  const key = `${list.map((g) => g.id).join()}|${on}`;
+  if (box.dataset.key !== key) {
+    box.dataset.key = key;
+    const focused = box.contains(document.activeElement);
+    box.textContent = "";
+    for (const g of list) {
+      const b = document.createElement("button");
+      b.type = "button";
+      b.className = "music-tab";
+      b.setAttribute("role", "tab");
+      b.setAttribute("aria-selected", String(g.id === on));
+      b.dataset.action = "music-tab";
+      b.dataset.value = g.id;
+      b.textContent = g.label;
+      box.append(b);
+    }
+    if (focused) $('[aria-selected="true"]', box)?.focus();
+  }
+  const name = VIDEO_MODES.find((m) => m.id === windowId())?.label;
+  setText($("#music-sub"), `Tap a mix to try it. Saved for ${name}.`);
+  setText($("#music-default"), on === defaultMusic(windowId()) ? `Default for ${name}.` : "");
+}
 
 function buildMusicPanel() {
   const list = panelMixes();
@@ -1914,6 +2165,7 @@ function buildMusicPanel() {
     ja.className = "mix-ja";
     ja.lang = "ja";
     ja.textContent = mix.title;
+    ja.hidden = mix.title === mix.en;
     const side = document.createElement("span");
     side.className = "mix-side";
     const mark = document.createElement("span");
@@ -1943,17 +2195,21 @@ function rebuildLists() {
   buildCamsPanel();
   buildMusicPanel();
   buildCredits();
-  // The playing mix left the list: switch the player too, keeping play or pause as it was.
-  if (!mixById(state.mixId)) {
-    if (state.musicWantsPlay) playMix(MIXES[0].id);
+  // The playing mix left the list, or the Library has just brought this window's music before anything played:
+  // switch the player too, keeping play or pause as it was.
+  const want = windowMix();
+  const inWindow = musicMixes(windowMusic()).some((m) => m.id === state.mixId);
+  if (want !== state.mixId && (!mixById(state.mixId) || !inWindow || !state.started)) {
+    if (state.started && state.musicWantsPlay && !state.casting) playMix(want);
     else {
-      state.mixId = MIXES[0].id;
+      state.mixId = want;
       store.set("mix", state.mixId);
       if (musicReady) quietly(() => musicPlayer.cueVideoById(state.mixId));
     }
   }
   // The showing or loading cam left the list (even if pinned): move to one that exists.
-  const gone = state.pending ? !camById(state.pending.camId) : state.currentCamId && !camById(state.currentCamId);
+  const onScreen = state.pending ? state.pending.camId : state.currentCamId;
+  const gone = onScreen && (!camById(onScreen) || !!recRow(onScreen) !== recording());
   if (gone && state.started && state.apiReady && !state.casting) {
     const t = pickCam(null, 1);
     if (t) beginLoad(t, 1, 0, "list");
@@ -1986,8 +2242,8 @@ function loadSheetConfig() {
   showListStatus();
   const startedAt = Date.now();
   refreshFromSheet(undefined, () => {
-    rebuildLists(); // the Library arrived or changed: modes, the Mix list and the TV's intent follow
-    if (isCasting()) sendModesToTv();
+    rebuildLists(); // the Library arrived or changed: modes and the Mix list follow (the TV has its own copy)
+    if (isCasting()) resendModesToTv();
   }).then((r) => {
     if (r.changed) rebuildLists();
     showListStatus(r.ok ? "" : r.error);
@@ -2125,6 +2381,23 @@ function setBackgroundInert(on) {
   [el.bar, el.top, el.chromeToggle, el.notice, el.tapMusic, el.start].forEach((n) => n && (n.inert = on));
 }
 
+const DRAWERS = ["cams", "videos", "music"]; // the bottom sheets: scrim, Done, swipe down
+
+/* A downward drag on a drawer's handle or header closes it. Nothing reverts on close. */
+function bindSwipeDown() {
+  for (const name of DRAWERS) {
+    let y = null;
+    const panel = el.panels[name];
+    panel.addEventListener("pointerdown", (e) => {
+      y = e.target.closest(".panel-head, .sheet-handle") && !e.target.closest("button, input") ? e.clientY : null;
+    });
+    panel.addEventListener("pointerup", (e) => {
+      if (y !== null && e.clientY - y > 60) closePanel();
+      y = null;
+    });
+  }
+}
+
 function openPanel(name, opener) {
   if (state.openPanel === name) {
     closePanel();
@@ -2135,18 +2408,20 @@ function openPanel(name, opener) {
   if (!panel) return;
   // Each time the Cams sheet opens: no search, no filters, unavailable cams hidden. Now playing is pinned on top.
   if (name === "cams") resetCamsView();
+  if (name === "music") musicTab = null;
   panelOpener = opener || null;
   state.openPanel = name;
   panel.hidden = false;
   capture("panel_opened", { panel: name, mode: cmdMode() });
   body.classList.add("panel-open");
+  $("#sheet-scrim").hidden = !DRAWERS.includes(name);
   setBackgroundInert(true);
   showChrome(); // a sheet keeps the chrome up
   render();
   if (name === "tv") renderTvQr();
   if (name === "phone") renderPhoneQr();
   const target = $(FOCUSABLE, panel);
-  if (name === "cams" || name === "music") {
+  if (DRAWERS.includes(name)) {
     // Both sheets open at the top with focus on Done. The Cams sheet pins Now playing, whose jump-to finds its row.
     $(".panel-body", panel).scrollTop = 0;
     if (target) target.focus({ preventScroll: true });
@@ -2200,6 +2475,7 @@ function closePanel(restoreFocus = true) {
     closeFilterMenu(false);
   }
   el.panels[name].hidden = true;
+  $("#sheet-scrim").hidden = true;
   if (name === "cams") hideSnack();
   state.openPanel = null;
   body.classList.remove("panel-open");
@@ -2418,7 +2694,6 @@ function adoptTvPool(tv) {
   for (const c of CAMS) if ((pool ? pool.has(c.id) : !!c.default) !== !!c.default) state.enabledOverrides[c.id] = !c.default;
   saveOverrides();
   if (typeof tv.skipSleeping === "boolean") state.skipSleeping = tv.skipSleeping;
-  if (typeof tv.onlyDaytime === "boolean") state.onlyDaytime = tv.onlyDaytime;
   render();
 }
 
@@ -2430,12 +2705,19 @@ function setupCast() {
   }
   if (note) note.textContent = "Tap the Cast button in Chrome and pick your TV. This page then becomes a remote.";
   initCast({
-    getLocal: () => ({ wantVideo: state.videoMode, wantMusic: state.musicMode, videoMode: effectiveVideoMode(state.videoMode), musicMode: effectiveMusicMode(state.musicMode), includeWebOnly: state.includeWebOnly, camView: state.camView, camId: state.currentCamId, mixId: state.mixId, interval: state.intervalSec, volume: state.volume, muted: state.muted, shuffle: state.shuffle, camIds: tvCamIds(), ...timeRules() }),
+    getLocal: () => ({ wantVideo: state.videoMode, wantMusic: LIBRARY.length ? windowMusic() : wantedMusic(state.videoMode, state.picks[state.videoMode]?.mode), videoMode: windowId(), musicMode: windowMusic(), includeWebOnly: state.includeWebOnly, camView: state.camView, camId: state.currentCamId, mixId: savedMixFor(windowMusic()) || state.mixId, interval: state.intervalSec, volume: state.volume, muted: state.muted, shuffle: state.shuffle, camIds: tvCamIds(), ...timeRules() }),
     onStart: pauseLocalForCast,
     onEnd: resumeAfterCast,
     // Joined a TV another sender set up: the Cams sheet takes the TV's pool and rules, so one toggle sends only that change.
-    onJoin: (tv) => adoptTvPool(tv),
+    onJoin: (tv) => {
+      adoptTvPool(tv);
+      adoptTvModes();
+      render();
+    },
     onRemoteChange: () => {
+      adoptTvModes();
+      settlePending();
+      renderVideos();
       renderModes(); // the remote's mode picker exists once Cast has built the remote
       renderCamsPanel(); // also the remote's "N in rotation" under Cams, which follows the TV's pool
       if (state.openPanel === "music") renderMusicPanel(); // the Playing row follows the TV
@@ -2939,17 +3221,36 @@ function handleAction(action, btn) {
       return setEnabled(id, !isEnabled(id));
     case "watch":
       // The rest of the row plays the cam now (on the TV while casting) and never changes the checkbox or pins.
-      // A Phone only cam while casting keeps the sheet open: nothing changes on the TV.
-      if (!(isCasting() && (camById(id) || {}).castable === false)) closePanel();
-      return watchNow(id);
-    case "time-of-day":
-      return setTimeOfDay(btn.dataset.value);
+      // The drawer stays open. A Phone only cam while casting changes nothing on the TV, so no "Opening".
+      if (!(isCasting() && (camById(id) || {}).castable === false) && (isCasting() || state.started)) setPending("cam", id);
+      watchNow(id);
+      return render();
+    case "skip-sleeping":
+      return toggleSkipSleeping();
     case "cam-view":
       return setCamView(btn.dataset.value);
     case "video-mode":
       return setVideoMode(btn.dataset.value);
-    case "music-mode":
-      return setMusicMode(btn.dataset.value);
+    case "open-videos":
+      videosUI.region = "";
+      videosUI.menu = false;
+      return openPanel("videos", btn);
+    case "videos-region":
+      videosUI.menu = !videosUI.menu;
+      return renderVideos();
+    case "videos-region-pick":
+      videosUI.region = btn.dataset.value;
+      videosUI.menu = false;
+      renderVideos();
+      return $("#videos-region").focus();
+    case "play-video":
+      // Plays at once (on the TV while casting); the drawer stays open.
+      setPending("cam", id);
+      watchNow(id);
+      return render();
+    case "music-tab":
+      musicTab = btn.dataset.value;
+      return renderMusicPanel();
     case "web-only":
       return toggleWebOnly();
     case "set-interval":
@@ -2977,7 +3278,9 @@ function handleAction(action, btn) {
     case "undo-bulk":
       return undoBulk();
     case "play-mix":
-      return playMix(id, { userChoice: true });
+      if (isCasting() || state.started) setPending("mix", id);
+      playMix(id, { userChoice: true });
+      return render();
     case "next-mix":
       // Mix sheet: random with Shuffle on, else list order. While casting the TV picks the mix.
       if (!isCasting()) localCommand("next_mix");
@@ -2989,6 +3292,7 @@ function handleAction(action, btn) {
 let lastPointer = { x: -1, y: -1 };
 
 function bindInput() {
+  bindSwipeDown();
   window.addEventListener("keydown", onKeyDown, true);
 
   document.addEventListener("click", (e) => {
@@ -3077,6 +3381,7 @@ function registerServiceWorker() {
 }
 
 function boot() {
+  state.mixId = windowMix(); // the window's own music from the first play (rebuildLists redoes it when the Library arrives)
   buildCamsPanel();
   buildMusicPanel();
   buildCredits();

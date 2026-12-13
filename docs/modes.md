@@ -1,4 +1,4 @@
-# Modes (build 2026-12-12.41)
+# Modes (build 2026-12-12.42)
 
 A **video mode** says what is on the TV; a **music mode** says what plays over it.
 

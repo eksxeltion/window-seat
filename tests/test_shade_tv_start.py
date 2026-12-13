@@ -14,7 +14,7 @@ if base.endswith(".html"):
 HERE = os.path.dirname(os.path.abspath(__file__))
 SENDER = open(os.path.join(HERE, "mock_cast_sender.js")).read()
 FAKE_YT = open(os.path.join(HERE, "fake_youtube.js")).read()
-BUILD = "2026-12-12.41"
+BUILD = "2026-12-12.44"
 # 1x1 PNG served for every cam still, so #hero-img loads without the network.
 PNG = base64.b64decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==")
 fails, logs = [], []
@@ -84,8 +84,8 @@ with sync_playwright() as p:
     check("tv: 'Cast from your phone' present", pg.is_visible("#start-phone") and pg.text_content("#start-phone").strip() == "Cast from your phone")
     bg = pg.evaluate("()=>[getComputedStyle(document.querySelector('#start')).backgroundColor, getComputedStyle(document.querySelector('#start h1')).color]")
     check(f"tv: fog canvas with navy ink, not the night field ({bg})", bg == ["rgb(243, 245, 247)", "rgb(16, 37, 54)"])
-    hidden = pg.evaluate("()=>['.hero-text','#right-now-label','.cast-start','#start-tv'].map(s=>{const e=document.querySelector(s); const r=e.getBoundingClientRect(); return r.width===0 && r.height===0})")
-    check(f"tv: no Right now card text, no phone Cast CTA, no Open in TV browser ({hidden})", all(hidden))
+    hidden = pg.evaluate("()=>['.hero-text','#right-now-label','.cast-start'].map(s=>{const e=document.querySelector(s); const r=e.getBoundingClientRect(); return r.width===0 && r.height===0})")
+    check(f"tv: no Right now card text, no phone Cast CTA, no Open in TV browser ({hidden})", all(hidden) and pg.locator("#start-tv").count() == 0)
     check("tv: About still reachable as a large control", pg.is_visible("#start-about") and pg.evaluate(RECT, "#start-about")["h"] >= 72)
 
     ring = pg.evaluate("()=>{const cs=getComputedStyle(document.querySelector('#start-btn')); return [cs.outlineStyle, cs.outlineWidth, cs.outlineColor, cs.outlineOffset, cs.transform]}")
@@ -158,7 +158,7 @@ with sync_playwright() as p:
     cast = pg.evaluate("()=>{const c=document.querySelector('.cast-start'); return [c.hidden, c.textContent.trim()]}")
     check(f"phone: 'Cast to your TV' is still the phone CTA ({cast})", cast[1] == "Cast to your TV")
     check("phone: Cast to your TV visible once the sender is ready", wait_until(pg, "()=>!document.querySelector('.cast-start').hidden", 4000) and pg.is_visible(".cast-start"))
-    check("phone: Open in TV browser and About still there", pg.is_visible("#start-tv") and pg.is_visible("#start-about"))
+    check("phone: no Open in TV browser, About still there", pg.locator("#start-tv").count() == 0 and pg.is_visible("#start-about"))
     ring = pg.evaluate("()=>{const e=document.querySelector('#start-btn'); e.focus(); const cs=getComputedStyle(e); return [cs.outlineWidth, cs.outlineColor]}")
     check(f"phone: focus ring unchanged, 3px #2F6F8A ({ring})", ring == ["3px", "rgb(47, 111, 138)"])
     pg.screenshot(path="/tmp/shade-tv-start-phone.png")

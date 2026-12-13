@@ -11,7 +11,7 @@ import { videoRows, musicMixes, effectiveVideoMode, effectiveMusicMode, startSec
 import { camLocalTime, placeLine, rotationPool } from "./localtime.js";
 import { initTelemetry, capture, captureError, receiverTelemetryMessage, flushTelemetry, telemetryActive } from "./telemetry.js";
 
-export const BUILD = "2026-12-12.41"; // shown on the TV; bump on every receiver change
+export const BUILD = "2026-12-12.44"; // shown on the TV; bump on every receiver change
 const NAMESPACE = "urn:x-cast:com.windowseat";
 const CAF_URL = "https://www.gstatic.com/cast/sdk/libs/caf_receiver/v3/cast_receiver_framework.js";
 const YT_URL = "https://www.youtube.com/iframe_api";
@@ -157,11 +157,11 @@ function note(type, detail) {
 }
 
 /* Modes: a recorded video of the active video mode, shaped like a cam so the one cam pipeline loads it. */
-const trainActive = () => s.videoMode === "train" && videoRows("train").length > 0;
+const recActive = () => s.videoMode !== "live" && videoRows(s.videoMode).length > 0;
 const asCam = (r) => ({ id: r.id, title: r.title, country: r.country, city: r.city, place: r.city, region: "", type: "", tags: [], channel: r.channel, channelUrl: r.channelUrl, default: true, timezone: "", castable: true, castNote: "", webOnly: false, durationMin: r.durationMin });
-const trainRow = (id) => videoRows("train").find((r) => r.id === id) || null;
+const recRow = (id) => videoRows(s.videoMode).find((r) => r.id === id) || null;
 const mixList = () => musicMixes(s.musicMode);
-const camById = (id) => CAMS.find((c) => c.id === id) || (trainRow(id) ? asCam(trainRow(id)) : null);
+const camById = (id) => CAMS.find((c) => c.id === id) || (recRow(id) ? asCam(recRow(id)) : null);
 /* A cam the sheet's cast column marks "no" (js/config.js parseCastable) never loads on the TV: not in rotation, not as
    the start cam, and a phone request for one is ignored. It still plays on the phone. "web-only" (server-stitched ad
    cams) is castable since the SSDAI embed fix (docs/cast-ssdai.md). */
@@ -172,7 +172,7 @@ const castableById = (id) => isCastable(camById(id));
    field is derived from castNote here. Built-in cams are regular. */
 const isWebOnlyCam = (c) => !!c && parseWebOnly(c.castNote ?? c.cast, c.webOnly);
 /* A cam queued before the player was ready only counts when it belongs to the active video mode (a live cam in Train mode would never rotate away). */
-const wantedFitsMode = (id) => (trainActive() ? !!trainRow(id) : !!CAMS.find((c) => c.id === id));
+const wantedFitsMode = (id) => (recActive() ? !!recRow(id) : !!CAMS.find((c) => c.id === id));
 const mixById = (id) => mixList().find((m) => m.id === id) || null;
 
 /* BL-32: apply the phone's Cam view live: one attribute on <html> that css/receiver.css reads. "whole" is also the state
@@ -181,6 +181,8 @@ function setCamView(v) {
   s.camView = v === "fill" ? "fill" : "whole";
   document.documentElement.dataset.camView = s.camView;
 }
+
+let playingMixId = null;
 
 function snapshot() {
   const cam = camById(s.camId);
@@ -192,6 +194,7 @@ function snapshot() {
     camTitle: cam ? cam.title : "",
     mixId: s.mixId,
     mixTitle: mix ? mix.en : "",
+    playingMixId: playingMixId === s.mixId ? playingMixId : null, // the last mix that really reached PLAYING: the phone's drawer shows "Opening" until then
     pinned: s.pinned,
     // True once any sender set up or changed playback: a new phone session then joins instead of pushing its choices.
     configured,
@@ -667,7 +670,7 @@ function camToLiveEdge() {
    non-daytime cams when Only daytime is on). If the rules leave nothing, the checked cams are used anyway.
    A cam that falls asleep while on screen is left at the next scheduled swap; a pinned cam never rotates. */
 function pool() {
-  if (trainActive()) return preferLong(videoRows("train").filter((r) => !s.failed.has(r.id))).map(asCam); // recorded videos: no time-of-day or web-only rules
+  if (recActive()) return preferLong(videoRows(s.videoMode).filter((r) => !s.failed.has(r.id))).map(asCam); // recorded videos: no time-of-day or web-only rules
   const picked = s.poolIds && s.poolIds.length ? CAMS.filter((c) => s.poolIds.includes(c.id)) : CAMS.filter((c) => c.default);
   // Web-only cams never rotate on the TV (shuffle start, in-order, time-of-day fallback alike). If every chosen cam is
   // web-only, the castable default cams stand in, then any castable cam; with none at all the pool is empty.
@@ -750,7 +753,7 @@ function stepFrom(list, fromId, dir) {
 function pick(fromId, dir, auto = false) {
   const list = pool();
   if (!list.length) return null;
-  if (trainActive()) return randomOther(list.map((c) => c.id), fromId || s.camId); // never the same video twice in a row
+  if (recActive()) return randomOther(list.map((c) => c.id), fromId || s.camId); // never the same video twice in a row
   const first = stepFrom(list, fromId, dir);
   const prevWeb = isWebOnlyCam(camById(fromId)) || isWebOnlyCam(camById(s.camId));
   if (!auto || dir < 0 || !prevWeb || !isWebOnlyCam(camById(first))) return first;
@@ -794,7 +797,7 @@ function beginLoad(camId, reason = "rotate", origin = reason) {
   // cam is the same video as the one on screen, nothing counts until the player reports a non-PLAYING state for
   // the new load (fresh), because a late PLAYING callback of the old playback looks identical.
   const prevId = reportedVid() || s.camId || "";
-  const row = trainRow(camId);
+  const row = recRow(camId);
   const start = row ? startSeconds(row.durationMin) : 0; // recordings start at a random offset (js/modes.js)
   pending = { camId, start, prevId, fresh: prevId !== camId, startedAt: Date.now(), loading: false, err5: 0, adSeen: false, lastPatientAt: Date.now(), cardShown: false, mediaAt: Date.now(), mediaSeen: false, noMedia: false, t0: undefined };
   trace = { at: null, states: [], ignoredPlaying: 0, otherVid: undefined, errors: [] };
@@ -879,7 +882,7 @@ function commitPending() {
     camMute();
     quietly(() => camPlayer.pauseVideo());
   }
-  const row = trainRow(cam.id);
+  const row = recRow(cam.id);
   if (row && !row.durationMin && !s.paused) {
     // No duration in the sheet: it started at 0; now the player knows the length, jump to a random offset in the window.
     const d = quietly(() => camPlayer.getDuration());
@@ -980,7 +983,7 @@ function onCamState(e) {
   // a pending load (ENDED, PAUSED, CUED, UNSTARTED; never BUFFERING) is covered with the night field until the cam is
   // PLAYING again (lifted above, unless the user paused) or the next cam commits (commitPending lifts it). Fill screen is unchanged.
   if (s.camView === "whole" && !pending && (code === YS.ENDED || code === YS.PAUSED || code === YS.CUED || code === YS.UNSTARTED)) setPauseCover(true);
-  if (code === YS.ENDED && !pending && !s.paused && s.camId && trainRow(s.camId) && trainActive() && reportedVid() === s.camId) {
+  if (code === YS.ENDED && !pending && !s.paused && s.camId && recRow(s.camId) && recActive() && reportedVid() === s.camId) {
     // A recording ended: another random one (never the same twice in a row); pinned replays this one from a new offset.
     const next = s.pinned ? s.camId : pick(s.camId, 1, true);
     if (next) beginLoad(next, s.pinned ? "retry" : "rotate");
@@ -1179,7 +1182,7 @@ function camTick() {
     }
     return;
   }
-  if (!s.pinned && !trainActive() && now >= nextSwapAt) { // recordings advance when they end, not on the timer
+  if (!s.pinned && !recActive() && now >= nextSwapAt) { // recordings advance when they end, not on the timer
     const next = pick(s.camId, 1, true);
     if (next && next !== s.camId) beginLoad(next);
     else nextSwapAt = now + s.interval * 1000;
@@ -1261,6 +1264,7 @@ function playMix(id) {
   if (!mixById(id)) return;
   clearTimeout(musicRetryTimer); // a newer selection supersedes any pending all-failed retry
   s.mixId = id;
+  if (playingMixId !== id) playingMixId = null;
   showMixTitle();
   mixStart = { mixId: id, userChoice: mixChoice };
   mixChoice = false;
@@ -1288,6 +1292,13 @@ function nextMix() {
 
 function onMusicState(e) {
   if (e.data === YS.PLAYING) {
+    // A late PLAYING of an earlier pick must not confirm the newer one: the player's own video id decides.
+    const vid = quietly(() => musicPlayer.getVideoData().video_id);
+    if (vid !== s.mixId) return; // no id, or another one: not a confirmation
+    if (playingMixId !== s.mixId) {
+      playingMixId = s.mixId;
+      broadcast();
+    }
     musicErrors = 0;
     clearTimeout(musicRetryTimer);
     // mix_started fires once per mix selection (mixStart), never again for a rebuild of the same mix.
@@ -1305,13 +1316,15 @@ function onMusicState(e) {
 function onMusicError(e) {
   note("mixError", { mixId: s.mixId, code: e.data });
   capture("player_error", { player: "music", mix_id: s.mixId, code: e.data, mode: "cast" });
-  if (s.paused) return; // paused: Play restarts the mix
+  playingMixId = null; // it is not playing
+  if (s.paused) return broadcast(); // paused: Play restarts the mix
   musicErrors++;
   if (musicErrors >= mixList().length) {
     // Every mix failed in a row: wait a minute before trying again.
     musicErrors = 0;
     clearTimeout(musicRetryTimer);
     musicRetryTimer = setTimeout(nextMix, RETRY_ALL_FAILED_MS);
+    broadcast();
     return;
   }
   nextMix();
@@ -1566,6 +1579,8 @@ function musicAttemptCheck(plan, me) {
   capture("music_rebuild_failed", { cam_id: cam ? cam.camId : undefined, mix_id: s.mixId, attempts: plan.attempt, mode: "cast" });
   note("musicRebuildFailed", { mixId: s.mixId });
   musicPlan = null;
+  playingMixId = null;
+  broadcast();
   renderStrip();
 }
 
@@ -1867,7 +1882,7 @@ function handle(raw, senderId) {
       break;
     }
     case "cam":
-      if (camById(cmd.id) && !!trainRow(cmd.id) !== trainActive()) break; // a live cam in a recorded mode, or the reverse: ignored
+      if (camById(cmd.id) && !!recRow(cmd.id) !== recActive()) break; // a live cam in a recorded mode, or the reverse: ignored
       if (camById(cmd.id) && !castableById(cmd.id)) {
         // Web-only: the TV cannot play it (the phone shows it as Phone only and should not send it). Quietly ignored.
         note("castSkip", { camId: cmd.id, why: "web-only", reason: "phone" });
@@ -2167,6 +2182,7 @@ function applyModes() {
   const videoChanged = video !== s.videoMode;
   s.videoMode = video;
   s.musicMode = music;
+  if (videoChanged) s.pinned = false; // Pin belongs to Live cams; it must not hold a recording on repeat
   if (wantedCam && !wantedFitsMode(wantedCam)) wantedCam = null;
   if (!mixById(s.mixId)) {
     const id = randomOther(mixList().map((m) => m.id), s.mixId);
@@ -2174,6 +2190,7 @@ function applyModes() {
       // Paused stays paused: just cue the replacement.
       clearTimeout(musicRetryTimer);
       s.mixId = id;
+      playingMixId = null;
       if (musicReady) quietly(() => musicPlayer.cueVideoById(id));
       showMixTitle();
     } else if (id) playMix(id);
@@ -2198,6 +2215,7 @@ function afterListChange() {
       // Paused stays paused: just cue the replacement.
       clearTimeout(musicRetryTimer);
       s.mixId = mixList()[0].id;
+      playingMixId = null;
       if (musicReady) quietly(() => musicPlayer.cueVideoById(s.mixId));
       showMixTitle();
     } else playMix(mixList()[0].id);

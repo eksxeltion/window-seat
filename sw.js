@@ -1,6 +1,6 @@
 // Window Seat service worker: caches only the app shell so the page opens fast and installs as an app.
 // Bump CACHE_VERSION whenever a shell file changes, and keep it equal to BUILD in js/build.js (all same-origin GETs are network-first with cache fallback).
-const CACHE_VERSION = "2026-12-12.41";
+const CACHE_VERSION = "2026-12-12.44";
 
 const CACHE = "window-seat-" + CACHE_VERSION;
 const SHELL = [
@@ -28,6 +28,10 @@ const SHELL = [
   "/favicon.svg",
   "/favicon-32.png",
   "/favicon.ico",
+  "/icons/windows/live.jpg",
+  "/icons/windows/train.jpg",
+  "/icons/windows/night.jpg",
+  "/icons/windows/fire.jpg",
 ];
 
 self.addEventListener("install", (event) => {

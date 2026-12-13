@@ -25,43 +25,38 @@ def assert_current_remote(pg, tag, timed_cam=False):
     check(f"{tag}: casting pill with #remote-device", pg.is_visible("#remote .remote-pill") and pg.locator("#remote .remote-pill #remote-device").count() == 1
           and pg.text_content("#remote .remote-pill").startswith("Casting to"))
     still = pg.evaluate(BOX, "#remote .remote-still")
-    check(f"{tag}: large 16:9 cam still, at least 160 wide ({still})", still is not None and still["w"] >= 160 and near(still["h"], still["w"] * 9 / 16))
+    check(f"{tag}: edge to edge picture, 190 tall ({still})", still is not None and still["w"] >= 390 and near(still["h"], 190))
     check(f"{tag}: #remote-cam is the visible title, not in a label card",
           pg.is_visible("#remote-cam") and pg.locator("#remote .remote-card, #remote .remote-label").count() == 0
           and pg.evaluate("()=>parseFloat(getComputedStyle(document.querySelector('#remote-cam')).fontSize)") == 22)
     if timed_cam:
         meta = pg.text_content("#remote-meta")
         check(f"{tag}: place and local time under the title ({meta!r})", pg.is_visible("#remote-meta") and re.fullmatch(r".+ · \d{1,2}:\d\d [AP]M", meta or "") is not None)
-    for a, label in (("open-cams", "Cams"), ("open-music", "Mix")):
+    for a, label in (("open-cams", "Cams"), ("open-music", "Music")):
         sel = f'#remote [data-action="{a}"]'
-        check(f"{tag}: {a} visible, above the fold, labeled {label}", pg.is_visible(sel) and pg.evaluate(IN_VIEW, sel) and pg.text_content(f"{sel} .remote-menu-title" if a == "open-cams" else sel).strip() == label)
+        check(f"{tag}: {a} visible, above the fold, labeled {label}", pg.is_visible(sel) and pg.evaluate(IN_VIEW, sel) and pg.text_content(f"{sel} .remote-menu-title").strip() == label)
         if a == "open-cams":
             sub = pg.text_content("#remote-cams-count")
             check(f"{tag}: Cams shows the rotation count ({sub!r})", re.fullmatch(r"\d+ in rotation|Every cam", sub or "") is not None)
     check(f"{tag}: no old inline lists", pg.locator("#remote-mixes").count() == 0 and pg.locator("#remote-cams").count() == 0)
     check(f"{tag}: no old interval or volume rows on the remote",
           pg.locator('#remote [data-cmd="i30"], #remote [data-cmd="i60"], #remote [data-cmd="vol-up"], #remote [data-cmd="vol-down"], #remote-vol, #remote-mute').count() == 0)
-    for sel in ("#remote-cam", "#remote-play", "#remote-pin", '#remote [data-cmd="prev"]', '#remote [data-cmd="next"]', '#remote [data-cmd="stop"]', "#remote-volume"):
+    for sel in ("#remote-cam", "#remote-play", "#remote-pin", '#remote [data-cmd="next"]', '#remote [data-cmd="stop"]', "#remote-volume"):
         check(f"{tag}: {sel} present", pg.is_visible(sel))
     check(f"{tag}: #remote-mix in the DOM", pg.locator("#remote-mix").count() == 1)
     check(f"{tag}: #remote-status and #remote-debug present", pg.locator("#remote-status").count() == 1 and pg.locator("#remote-debug").count() == 1)
     check(f"{tag}: Stop casting present", pg.text_content('#remote [data-cmd="stop"]').strip() == "Stop casting")
     foot = pg.inner_text("#remote .remote-foot")
-    check(f"{tag}: footer is status, TV build (when known) and Stop casting, no old lines ({foot!r})",
-          pg.is_visible("#remote .remote-foot") and pg.locator("#remote .remote-foot #remote-status").count() == 1
-          and pg.locator("#remote .remote-foot #remote-build").count() == 1 and pg.locator('#remote .remote-foot [data-cmd="stop"]').count() == 1
+    check(f"{tag}: Stop casting is in the status row; no old lines",
+          pg.locator('#remote .remote-top [data-cmd="stop"]').count() == 1 and pg.locator("#remote .remote-foot #remote-build").count() == 1
           and not any(t in pg.inner_text("#remote") for t in OLD_FOOT))
-    # Transport: prev, a 72px filled circle, next, in one row; the pin chip is not in that row.
+    # Transport: Pin cam, a 72px filled circle, Next, in one row.
     play = pg.evaluate(BOX, "#remote-play")
     look = pg.evaluate("()=>{const cs=getComputedStyle(document.querySelector('#remote-play')); return {bg:cs.backgroundColor, r:cs.borderTopLeftRadius}}")
     check(f"{tag}: play is a 72px filled circle ({play}, {look})", near(play["w"], 72) and near(play["h"], 72) and look["bg"] == "rgb(16, 37, 54)" and look["r"] in ("50%", "36px"))
-    for sel in ('#remote [data-cmd="prev"]', '#remote [data-cmd="next"]'):
+    for sel in ("#remote-pin", '#remote [data-cmd="next"]'):
         r = pg.evaluate(BOX, sel)
-        check(f"{tag}: {sel} on the play row, icon only", abs((r["y"] + r["h"] / 2) - (play["y"] + play["h"] / 2)) < 4 and pg.evaluate("(s)=>[...document.querySelector(s).children].every(c=>c.tagName.toLowerCase()==='svg'||c.classList.contains('visually-hidden'))", sel))
-    pin = pg.evaluate(BOX, "#remote-pin")
-    check(f"{tag}: pin chip is not in the transport row ({pin['y']} vs {play['y']})", pin["bottom"] <= play["top"] and pg.evaluate("()=>!document.querySelector('#remote-pin').closest('.remote-transport')"))
-    check(f"{tag}: pin chip is 48px ({pin['h']})", near(pin["h"], 48))
-    check(f"{tag}: pin chip sits in the lower half, by the transport ({pin['top']})", pin["top"] > pg.evaluate("()=>window.innerHeight")/2 - 40 and pg.evaluate("()=>!!document.querySelector('#remote-pin').closest('.remote-bottom')"))
+        check(f"{tag}: {sel} is 72x80 on the play row ({r})", abs((r["y"] + r["h"] / 2) - (play["y"] + play["h"] / 2)) < 4 and near(r["w"], 72) and near(r["h"], 80))
     check(f"{tag}: no visible 'Prev cam' text", "Prev cam" not in pg.inner_text("#remote"))
     # Cams sheet with its extra controls
     pg.locator('#remote [data-action="open-cams"]').tap(); pg.wait_for_timeout(300)
@@ -70,8 +65,8 @@ def assert_current_remote(pg, tag, timed_cam=False):
           pg.locator('#cams-list [data-action="toggle-cam"]').count() > 0 and pg.locator('#cams-list [data-action="watch"]').count() > 0)
     check(f"{tag}: no old two time-of-day toggles", pg.locator("#cams-skip-sleeping, #cams-only-daytime").count() == 0)
     pg.locator('#panel-cams [data-action="open-settings"]').tap(); pg.wait_for_timeout(300)
-    check(f"{tag}: Settings opens Rotation settings with one Time of day control and the interval, no Lite mode",
-          pg.is_visible("#rotation-settings") and pg.is_visible("#cams-time-of-day") and pg.is_visible("#cams-interval") and not pg.is_visible("#cams-lite-row"))
+    check(f"{tag}: Settings opens Rotation settings with one Skip sleeping cams toggle and the interval, no Lite mode",
+          pg.is_visible("#rotation-settings") and pg.is_visible("#cams-skip-night") and pg.is_visible("#cams-interval") and not pg.is_visible("#cams-lite-row"))
     before = pg.get_attribute('#cams-interval [aria-checked="true"]', "data-value")
     pg.evaluate("()=>__mockCast.sent.length=0")
     pg.locator('#cams-interval [aria-checked="false"]').tap(); pg.wait_for_timeout(200)
@@ -81,12 +76,12 @@ def assert_current_remote(pg, tag, timed_cam=False):
           any('"interval"' in d for d in sent) and after != before)
     pg.locator('#rotation-settings .settings-done').tap(); pg.wait_for_timeout(300)
     pg.locator('#panel-cams [data-action="close-panel"]').tap(); pg.wait_for_timeout(300)
-    # Mix sheet with its extra controls
+    # Music sheet with its extra controls
     pg.locator('#remote [data-action="open-music"]').tap(); pg.wait_for_timeout(300)
-    check(f"{tag}: Mix sheet open", pg.is_visible("#panel-music"))
-    check(f"{tag}: Mix sheet has shuffle, mute, volume, next mix",
+    check(f"{tag}: Music sheet open", pg.is_visible("#panel-music"))
+    check(f"{tag}: Music sheet has shuffle, mute, volume, next mix",
           pg.is_visible("#music-shuffle") and pg.is_visible("#music-mute") and pg.is_visible("#mix-volume") and pg.is_visible("#music-next"))
-    check(f"{tag}: Mix sheet lists the mixes", pg.locator("#mix-list .mix-btn").count() > 0)
+    check(f"{tag}: Music sheet lists the mixes", pg.locator("#mix-list .mix-btn").count() > 0)
     pg.locator('#panel-music [data-action="close-panel"]').tap(); pg.wait_for_timeout(300)
     check(f"{tag}: back on the remote", pg.is_visible("#remote") and not pg.is_visible("#panel-music"))
 

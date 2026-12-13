@@ -91,8 +91,7 @@ def play_cam(pg, cid, remote=False):
         pg.wait_for_timeout(150)
         return True
     ok = wait_until(pg, f"()=>__windowSeat.currentCamId()==='{cid}' && !__windowSeat.state.pending && __yt.cam().state===1", 6000)
-    open_cams(pg)
-    return ok
+    return ok and pg.is_visible("#panel-cams")  # the drawer stays open on tap
 
 
 SAVED = {
@@ -177,6 +176,9 @@ with sync_playwright() as p:
     check("remote: started", start(pg))
     pg.evaluate("()=>__mockCast.start()")
     pg.wait_for_timeout(400)
+    pg.evaluate("()=>__mockCast.reply({type:'state',camId:'" + SHINJUKU + "',camTitle:'Shinjuku',mixId:'nCtOCLv6eFY',mixTitle:'X',pinned:false,interval:60,volume:60,muted:false,paused:false})")
+    pg.wait_for_timeout(200)
+    # That reply answered the probe (the phone pushed); the TV then reports what it plays.
     pg.evaluate("()=>__mockCast.reply({type:'state',camId:'" + SHINJUKU + "',camTitle:'Shinjuku',mixId:'nCtOCLv6eFY',mixTitle:'X',pinned:false,interval:60,volume:60,muted:false,paused:false})")
     pg.wait_for_timeout(200)
     open_cams(pg, remote=True)
@@ -296,7 +298,7 @@ with sync_playwright() as p:
     before = checked(pg, other)
     pg.locator(f"{row(other)} .cam-clock").click()
     ok = wait_until(pg, f"()=>__windowSeat.currentCamId()==='{other}' && !__windowSeat.state.pending", 6000)
-    open_cams(pg)
+    check("rowtap: the drawer stays open", pg.is_visible("#panel-cams"))
     check("rowtap: a tap on the clock plays the cam and leaves the check alone", ok and checked(pg, other) == before and ws(pg, "pinned()") is False)
     wh = pg.evaluate("()=>[...document.querySelectorAll('#cams-list .cam-row')].filter(r=>!r.hidden).map(r=>r.querySelector('.cam-where').textContent)")
     check("subtitle: the city only, no country, no type", wh and all("·" not in w and "," not in w for w in wh) and "Tokyo" in wh

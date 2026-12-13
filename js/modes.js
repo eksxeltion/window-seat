@@ -6,19 +6,25 @@ import { LIBRARY } from "./config.js";
 export const VIDEO_MODES = [
   { id: "live", label: "Live cams" },
   { id: "train", label: "Train ride" },
-  { id: "drive", label: "Drive" },
+  { id: "drive", label: "Night drive" },
   { id: "fireplace", label: "Fireplace" },
 ];
 export const MUSIC_MODES = [
-  { id: "chill-rap", label: "Chill rap" },
-  { id: "anime-lofi", label: "Anime lofi" },
+  { id: "chill-rap", label: "Japanese chill rap" },
+  { id: "anime-lofi", label: "Anime lo-fi" },
   { id: "holiday", label: "Holiday" },
 ];
-/** Video modes this build lets people pick (when the Library has rows). A later PR adds drive and fireplace here. */
-export const ENABLED_VIDEO = ["live", "train"];
+/** Video modes this build lets people pick (when the Library has rows). */
+export const ENABLED_VIDEO = ["live", "train", "drive", "fireplace"];
 /** The music a video mode starts with unless the user chose a music mode themselves. A default with no in-rotation
  *  Library rows falls back to chill-rap (musicAfterVideo resolves it through effectiveMusicMode). */
-export const DEFAULT_MUSIC = { live: "chill-rap", train: "anime-lofi", drive: "chill-rap", fireplace: "chill-rap" };
+export const DEFAULT_MUSIC = { live: "chill-rap", train: "anime-lofi", drive: "chill-rap", fireplace: "anime-lofi" };
+export const isDecember = (now = new Date()) => now.getMonth() === 11;
+/** The raw default of a window: Fireplace is Holiday in December, lo-fi otherwise. */
+export const defaultMusic = (video, now = new Date()) => (video === "fireplace" && isDecember(now) ? "holiday" : DEFAULT_MUSIC[video] || "chill-rap");
+/** What a window should play: its saved pick (Holiday only in December, silently), else its default. Raw: the Library may
+ *  not have arrived yet, so content is not checked here (effectiveMusicMode does that). */
+export const wantedMusic = (video, pick, now = new Date()) => (pick && (pick !== "holiday" || isDecember(now)) ? pick : defaultMusic(video, now));
 export const DEFAULT_VIDEO = "live";
 export const DEFAULT_MUSIC_MODE = "chill-rap";
 
@@ -40,14 +46,11 @@ export function videoModeAvailable(mode) {
   if (mode === "live") return true;
   return ENABLED_VIDEO.includes(mode) && videoRows(mode).length > 0;
 }
-export const musicModeAvailable = (mode) => MUSIC_MODES.some((m) => m.id === mode) && musicMixes(mode).length > 0;
+export const musicModeAvailable = (mode) => MUSIC_MODES.some((m) => m.id === mode) && (mode !== "holiday" || isDecember()) && musicMixes(mode).length > 0;
 
 /** A stored or received mode that has no content falls back to live / chill-rap. */
 export const effectiveVideoMode = (mode) => (videoModeAvailable(mode) ? mode : DEFAULT_VIDEO);
 export const effectiveMusicMode = (mode) => (musicModeAvailable(mode) ? mode : DEFAULT_MUSIC_MODE);
-
-/** Music mode after choosing a video mode: the video mode's default unless the user picked a music mode themselves. */
-export const musicAfterVideo = (video, chosen, current) => (chosen ? current : effectiveMusicMode(DEFAULT_MUSIC[video]));
 
 /** Random start for a recording, in seconds: inside [60, duration - 600]. A video too short for that window (or of
  *  unknown length) starts at 0. */
