@@ -62,8 +62,8 @@ def checked(pg, cam_id):
     return pg.get_attribute(f'{row(cam_id)} [data-action="toggle-cam"]', "aria-checked") == "true"
 
 
-def tod_now(pg):
-    return pg.get_attribute('#cams-time-of-day [aria-checked="true"]', "data-value")
+def skip_on(pg):
+    return pg.get_attribute("#cams-skip-night", "aria-pressed") == "true"
 
 
 def visible_rows(pg):
@@ -152,10 +152,10 @@ with sync_playwright() as p:
     check("local: Rotation settings sheet opens", pg.text_content("#settings-title") == "Rotation settings")
     check("local: Lite mode is offered for local play", pg.is_visible("#cams-lite-row") and pg.is_visible("#cams-lite"))
     check("local: settings subtitle is about this phone", pg.text_content("#settings-sub") == "Applies to this phone.")
-    for value, rules in (("all", [False, False]), ("day", [True, True]), ("skip", [True, False])):
-        pg.click(f'#cams-time-of-day [data-value="{value}"]')
+    for on in (False, True):
+        pg.click("#cams-skip-night")
         got = pg.evaluate("()=>[__windowSeat.state.skipSleeping, __windowSeat.state.onlyDaytime]")
-        check(f"local: {value} sets the phone's own rules {rules} ({got})", got == rules)
+        check(f"local: Skip sleeping cams {on} sets the phone's own rules ({got})", got == [on, False] and skip_on(pg) == on)
     pg.click("#cams-lite")
     lite = pg.evaluate("()=>({dis:[...document.querySelectorAll('#cams-interval [role=radio]')].every(b=>b.disabled), cap:document.querySelector('#interval-caption').textContent})")
     check(f"local: Lite mode locks the interval at 60 s ({lite})", lite["dis"] and "60 s" in lite["cap"])
@@ -247,13 +247,13 @@ with sync_playwright() as p:
     # (4) Remote footer
     foot = pg.inner_text("#remote .remote-foot")
     print("remote footer:", repr(foot))
-    check(f"remote: footer shows Connected ({pg.text_content('#remote-status')!r})", pg.text_content("#remote-status") == "Connected" and pg.is_visible("#remote-status"))
+    check(f"remote: footer shows Connected ({pg.text_content('#remote-status')!r})", pg.text_content("#remote-status") == "Connected" and pg.is_hidden("#remote-status") and pg.is_visible(".remote-pill"))
     check(f"remote: footer shows TV build {TV_BUILD}", pg.is_visible("#remote-build") and pg.text_content("#remote-build") == f"TV build {TV_BUILD}")
-    check("remote: footer has Stop casting", pg.is_visible('#remote .remote-foot [data-cmd="stop"]') and pg.text_content('#remote .remote-foot [data-cmd="stop"]').strip() == "Stop casting")
+    check("remote: footer has Stop casting", pg.is_visible('#remote .remote-top [data-cmd="stop"]') and pg.text_content('#remote .remote-top [data-cmd="stop"]').strip() == "Stop casting")
     text = pg.inner_text("#remote")
     check("remote: no 'Phone is a remote' and no 'TV confirms each tap'", "Phone is a remote" not in text and "confirms each tap" not in text and "Phone is a remote" not in pg.content())
     pin, play = pg.evaluate(BOX, "#remote-pin"), pg.evaluate(BOX, "#remote-play")
-    check("remote: Pin cam sits in the lower half, just above the transport", pin["top"] > 915 / 2 and pin["bottom"] <= play["top"])
+    check(f"remote: Pin cam sits in the lower half, in the transport row beside Pause ({pin}, {play})", pin["top"] > 915 / 2 and pin["x"] + pin["w"] <= play["x"] + 1 and pin["top"] < play["bottom"] and pin["bottom"] > play["top"])
     cams_btn = pg.text_content('#remote [data-action="open-cams"]')
     check(f"remote: Cams shows the rotation count ({cams_btn!r})", re.fullmatch(r"Cams\s*\d+ in rotation", cams_btn.strip()) is not None)
 
@@ -365,13 +365,12 @@ with sync_playwright() as p:
     pg.wait_for_timeout(300)
     check("settings: Rotation settings sheet opens from the dock", pg.text_content("#settings-title") == "Rotation settings" and pg.get_attribute("#rotation-settings", "role") == "dialog")
     check("settings: applies to the TV while casting", pg.text_content("#settings-sub") == "Applies to the TV while casting.")
-    segs = pg.evaluate("()=>[...document.querySelectorAll('#cams-time-of-day [role=radio]')].map(b=>[b.textContent.trim(), b.getAttribute('aria-checked')])")
-    check(f"settings: Time of day is one segmented control, Skip night selected ({segs})", pg.locator("#rotation-settings [role=radiogroup]#cams-time-of-day").count() == 1
-          and segs == [["All hours", "false"], ["Skip night", "true"], ["Daytime", "false"]])
-    check("settings: the helper line", pg.text_content("#tod-help") == "Skip night: midnight to 6 AM local sits out. Daytime is 7 AM to 7 PM.")
+    check("settings: one Skip sleeping cams toggle, on by default", skip_on(pg) and pg.locator("#rotation-settings #cams-skip-night").count() == 1
+          and "Skip sleeping cams" in pg.inner_text("#rotation-settings"))
+    check("settings: the helper line", pg.text_content("#skip-help") == "Cams where it is midnight to 6 AM sit out.")
+    check("settings: no time-of-day control and no Only daytime", pg.locator("#cams-time-of-day").count() == 0 and "daytime" not in pg.inner_text("#rotation-settings").lower())
     check("settings: Change cam every 30 s or 60 s", pg.is_visible("#cams-interval") and "Change cam every" in pg.text_content("#interval-title"))
     check("settings: Lite mode is not present while casting", not pg.is_visible("#cams-lite-row") and not pg.is_visible("#cams-lite") and "Lite mode" not in pg.inner_text("#rotation-settings"))
-    check("settings: no old two toggles", pg.locator("#rotation-settings .switch").filter(has_text=re.compile("sleeping|daytime", re.I)).count() == 0)
     check(f"settings: the footer has the TV build", f"TV build {TV_BUILD}" in pg.text_content("#rotation-settings .settings-foot"))
     shot(pg, "built-settings-412x915.png")
 
@@ -380,33 +379,27 @@ with sync_playwright() as p:
         m = [x for x in m if x.get("type") == "cams"]
         return m[-1] if m else None
 
-    for value, skip, day in (("all", False, False), ("day", True, True), ("skip", True, False)):
+    for on in (False, True):
         pg.evaluate("()=>__mockCast.sent.length=0")
-        pg.click(f'#cams-time-of-day [data-value="{value}"]')
+        pg.click("#cams-skip-night")
         pg.wait_for_timeout(200)
         m = last_cams()
-        check(f"settings: {value} sends skipSleeping={skip}, onlyDaytime={day} on the cams command ({m and (m.get('skipSleeping'), m.get('onlyDaytime'))})",
-              m is not None and m.get("skipSleeping") is skip and m.get("onlyDaytime") is day
-              and pg.get_attribute(f'#cams-time-of-day [data-value="{value}"]', "aria-checked") == "true")
+        check(f"settings: Skip sleeping cams {on} goes on the cams command ({m and (m.get('skipSleeping'), m.get('onlyDaytime'))})",
+              m is not None and m.get("skipSleeping") is on and m.get("onlyDaytime") is False and skip_on(pg) == on)
     # Keyboard: each radiogroup is one tab stop; arrows move and select within it.
     tabbable = pg.evaluate("()=>[...document.querySelectorAll('#rotation-settings [role=radiogroup]')].map(g=>[...g.querySelectorAll('[role=radio]')].filter(b=>b.tabIndex>=0).map(b=>b.dataset.value))")
-    check(f"settings: one tab stop per radiogroup, on the selected segment ({tabbable})", tabbable == [["skip"], ["60"], ["whole"]])
-    pg.focus('#cams-time-of-day [data-value="skip"]')
+    check(f"settings: one tab stop per radiogroup, on the selected segment ({tabbable})", tabbable == [["60"], ["whole"]])
+    pg.focus("#cams-skip-night")
     pg.evaluate("()=>__mockCast.sent.length=0")
-    pg.keyboard.press("ArrowRight")
+    pg.keyboard.press("Enter")
     pg.wait_for_timeout(150)
     m = last_cams()
-    check("settings: ArrowRight moves to Daytime, selects it and sends it", tod_now(pg) == "day" and pg.evaluate("()=>document.activeElement.dataset.value") == "day"
-          and m is not None and m.get("onlyDaytime") is True)
-    pg.keyboard.press("ArrowRight")
+    check("settings: Enter on the toggle switches it off and sends it", not skip_on(pg) and m is not None and m.get("skipSleeping") is False)
+    pg.keyboard.press("Enter")
     pg.wait_for_timeout(150)
-    check("settings: ArrowRight wraps to All hours", tod_now(pg) == "all" and pg.evaluate("()=>document.activeElement.dataset.value") == "all")
-    pg.keyboard.press("ArrowLeft")
-    pg.keyboard.press("ArrowLeft")
-    pg.wait_for_timeout(150)
-    check("settings: ArrowLeft goes back to Skip night, focus stays in the group", tod_now(pg) == "skip" and pg.evaluate("()=>document.activeElement.closest('#cams-time-of-day')!==null"))
+    check("settings: Enter switches it back on, focus stays on the toggle", skip_on(pg) and pg.evaluate("()=>document.activeElement.id") == "cams-skip-night")
     pg.keyboard.press("Tab")
-    check("settings: Tab leaves the group for the interval's selected segment", pg.evaluate("()=>document.activeElement.closest('#cams-interval')!==null && document.activeElement.getAttribute('aria-checked')==='true'"))
+    check("settings: Tab moves on to the interval's selected segment", pg.evaluate("()=>document.activeElement.closest('#cams-interval')!==null && document.activeElement.getAttribute('aria-checked')==='true'"))
     pg.keyboard.press("Escape")
     pg.wait_for_timeout(200)
     check("settings: Escape closes the sheet and leaves the Cams sheet open", pg.is_hidden("#rotation-settings") and pg.is_visible("#panel-cams"))

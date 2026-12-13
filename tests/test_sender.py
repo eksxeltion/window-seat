@@ -27,7 +27,7 @@ with sync_playwright() as p:
     check("connect sends cams filter", any(m['type']=='cams' and len(m['ids'])>0 for m in init))
     check("all messages are JSON strings on the namespace", all(isinstance(m['data'],str) and m['ns']=='urn:x-cast:com.windowseat' for m in pg.evaluate("()=>__mockCast.sent")))
     check("remote visible", pg.is_visible("#remote"))
-    expect=[('#remote [data-cmd="next"]',{'type':'next'}),('#remote [data-cmd="prev"]',{'type':'prev'}),('#remote [data-cmd="pin"]',{'type':'pin','value':True}),
+    expect=[('#remote [data-cmd="next"]',{'type':'next'}),('#remote [data-cmd="pin"]',{'type':'pin','value':True}),
             ('#remote [data-cmd="play"]',{'type':'pause','value':True}),('#remote [data-cmd="play"]',{'type':'pause','value':False})]
     # Interval lives in Rotation settings (from the Cams dock), volume, mute and next mix in the Mix sheet (both open over the remote).
     cams=[('#panel-cams [data-action="open-settings"]',[]),('#cams-interval [data-value="30"]',{'type':'interval','value':30}),
@@ -40,6 +40,7 @@ with sync_playwright() as p:
         if exp is None: check(f"tap {sel} -> {got}", len(got)==1 and got[0]['type'] in ('mix','cam') and got[0].get('id'))
         elif exp == []: check(f"tap {sel} -> nothing sent ({got})", got==[])
         else: check(f"tap {sel} -> {exp}", got==[exp])
+    check("no Previous button on the remote", pg.locator('#remote [data-cmd="prev"]').count() == 0)
     for sel,exp in expect: tap(sel,exp)
     for opener,rows in [('open-cams',cams),('open-music',music)]:
         for sel,exp in rows:

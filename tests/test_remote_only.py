@@ -37,7 +37,8 @@ with sync_playwright() as p:
     pg.evaluate("()=>__mockCast.reply({type:'state',configured:false})"); pg.wait_for_timeout(200)  # probe reply: a fresh TV gets the phone's choices
     check("ii: STARTED pushes the phone state to the TV", "getState" in types(pg))
     clear(pg)
-    for sel, t in [('#remote [data-cmd="next"]', "next"), ('#remote [data-cmd="prev"]', "prev")]:
+    check("ii: no Previous button on the remote", pg.locator('#remote [data-cmd="prev"]').count() == 0)
+    for sel, t in [('#remote [data-cmd="next"]', "next")]:
         clear(pg); pg.locator(sel).tap(); pg.wait_for_timeout(150)
         check(f"ii: remote {t} goes to the TV", types(pg) == [t])
     # Volume and Next mix live in the Mix sheet over the remote.
@@ -62,8 +63,8 @@ with sync_playwright() as p:
         check(f"vi: {key} sends pause {val}", len(sent) == 1 and sent[0]["type"] == "pause" and sent[0]["value"] is val)
     # (vii) build stamps
     pg.evaluate("()=>document.querySelector('[data-action=open-about]').click()"); pg.wait_for_timeout(200)
-    check("vii: About shows the build", pg.text_content("#about-build") == "Build 2026-12-12.42")
-    check("vii: window.__windowSeat.build", pg.evaluate("()=>__windowSeat.build") == "2026-12-12.42")
+    check("vii: About shows the build", pg.text_content("#about-build") == "Build 2026-12-12.43")
+    check("vii: window.__windowSeat.build", pg.evaluate("()=>__windowSeat.build") == "2026-12-12.43")
     # (viii) ending the session (real CAF order) returns to the Start screen
     pg.locator('#remote [data-cmd="stop"]').tap(); pg.wait_for_timeout(500)
     check("viii: Stop casting hides the remote, Start screen back", (not pg.is_visible("#remote")) and pg.is_visible("#start-btn"))
@@ -105,7 +106,7 @@ read = lambda *a: open(os.path.join(root, *a)).read()
 build = re.search(r'BUILD = "([^"]+)"', read("js", "build.js")).group(1)
 recv = re.search(r'BUILD = "([^"]+)"', read("js", "receiver.js")).group(1)
 sw = re.search(r'CACHE_VERSION = "([^"]+)"', read("sw.js")).group(1)
-check(f"vii: build.js == receiver.js == sw.js ({build}, {recv}, {sw})", build == recv == sw == "2026-12-12.42")
+check(f"vii: build.js == receiver.js == sw.js ({build}, {recv}, {sw})", build == recv == sw == "2026-12-12.43")
 check("vii: receiver.html ?v= matches", set(re.findall(r"\?v=([\d.-]+)", read("receiver.html"))) == {build})
 check("vii: index.html ?v= on style.css and app.js matches", set(re.findall(r'(?:css/style\.css|js/app\.js)\?v=([\d.-]+)"', read("index.html"))) == {build}
       and len(re.findall(r'(?:css/style\.css|js/app\.js)\?v=', read("index.html"))) == 2)
