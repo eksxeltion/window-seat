@@ -1099,7 +1099,7 @@ function onMusicState(s) {
   state.musicState = s;
   if (s === YS.PLAYING) {
     const vid = quietly(() => musicPlayer.getVideoData().video_id);
-    if (vid && vid !== state.mixId) return render(); // a late report of an earlier pick
+    if (vid !== state.mixId) return render(); // no id, or another one: not a confirmation // a late report of an earlier pick
     state.playingMixId = state.mixId;
     if (mixStart && mixStart.mixId === state.mixId) {
       capture("mix_started", { mix_id: state.mixId, shuffle: state.shuffle, user_choice: mixStart.userChoice, mode: "local" });
@@ -1230,9 +1230,10 @@ function savePick(mixId) {
 }
 
 function reshuffleForStart() {
-  if (!state.shuffle) return;
   const mode = windowMusic();
-  state.mixId = savedMixFor(mode) || randomOther(musicMixes(mode).map((m) => m.id), state.mixId) || state.mixId;
+  const ids = musicMixes(mode).map((m) => m.id);
+  // The window's saved mix, else a random one (shuffle on), else the current one if it belongs to the window.
+  state.mixId = savedMixFor(mode) || (state.shuffle ? randomOther(ids, state.mixId) : ids.includes(state.mixId) ? state.mixId : ids[0]) || state.mixId;
   state.playingMixId = null;
   store.set("mix", state.mixId);
 }

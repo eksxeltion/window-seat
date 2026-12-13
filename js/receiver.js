@@ -11,7 +11,7 @@ import { videoRows, musicMixes, effectiveVideoMode, effectiveMusicMode, startSec
 import { camLocalTime, placeLine, rotationPool } from "./localtime.js";
 import { initTelemetry, capture, captureError, receiverTelemetryMessage, flushTelemetry, telemetryActive } from "./telemetry.js";
 
-export const BUILD = "2026-12-12.43"; // shown on the TV; bump on every receiver change
+export const BUILD = "2026-12-12.44"; // shown on the TV; bump on every receiver change
 const NAMESPACE = "urn:x-cast:com.windowseat";
 const CAF_URL = "https://www.gstatic.com/cast/sdk/libs/caf_receiver/v3/cast_receiver_framework.js";
 const YT_URL = "https://www.youtube.com/iframe_api";
@@ -1294,7 +1294,7 @@ function onMusicState(e) {
   if (e.data === YS.PLAYING) {
     // A late PLAYING of an earlier pick must not confirm the newer one: the player's own video id decides.
     const vid = quietly(() => musicPlayer.getVideoData().video_id);
-    if (vid && vid !== s.mixId) return;
+    if (vid !== s.mixId) return; // no id, or another one: not a confirmation
     if (playingMixId !== s.mixId) {
       playingMixId = s.mixId;
       broadcast();
@@ -2190,6 +2190,7 @@ function applyModes() {
       // Paused stays paused: just cue the replacement.
       clearTimeout(musicRetryTimer);
       s.mixId = id;
+      playingMixId = null;
       if (musicReady) quietly(() => musicPlayer.cueVideoById(id));
       showMixTitle();
     } else if (id) playMix(id);
@@ -2214,6 +2215,7 @@ function afterListChange() {
       // Paused stays paused: just cue the replacement.
       clearTimeout(musicRetryTimer);
       s.mixId = mixList()[0].id;
+      playingMixId = null;
       if (musicReady) quietly(() => musicPlayer.cueVideoById(s.mixId));
       showMixTitle();
     } else playMix(mixList()[0].id);
