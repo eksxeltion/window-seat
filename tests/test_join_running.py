@@ -464,6 +464,25 @@ with sync_playwright() as p:
     check(f"(l) a later tap carries no init and applies ({taps}, pinned {tvst(rx)['pinned']})",
           any(m["type"] == "pin" for m in taps) and all("init" not in m for m in taps) and tvst(rx)["pinned"] is True)
     rx.close(); pg.context.close()
+
+    # ------------------------------------------------------------ (m) BL-35: two timed-out pushes interleaved on a fresh TV
+    rx = tv()
+    send = lambda cmd, who: rx.evaluate("([c,w])=>__receiver.send(c, w)", [cmd, who])
+    send({"type": "volume", "value": 30, "init": "A", "silent": True}, "a")
+    send({"type": "volume", "value": 70, "init": "B", "silent": True}, "b")
+    send({"type": "interval", "value": 30, "init": "A", "silent": True}, "a")
+    send({"type": "mute", "value": True, "init": "B", "silent": True}, "b")
+    send({"type": "mute", "value": False, "init": "A", "silent": True}, "a")
+    st = tvst(rx)
+    check(f"(m) A's whole batch applies, B's interleaved batch is skipped ({st['volume']}, {st['interval']}, {st['muted']})",
+          st["volume"] == 30 and st["interval"] == 30 and st["muted"] is False)
+    rx.close()
+    # A fresh TV set up by a normal command first skips any later init batch.
+    rx = tv()
+    send({"type": "volume", "value": 40}, "a")
+    send({"type": "volume", "value": 80, "init": "C", "silent": True}, "b")
+    check(f"(m) after a normal command, an init batch is skipped (volume {tvst(rx)['volume']})", tvst(rx)["volume"] == 40)
+    rx.close()
     b.close()
 
 print(logs)

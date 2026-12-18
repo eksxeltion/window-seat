@@ -118,7 +118,7 @@ function stopWithTelemetry(reason, stop) {
 /* ---------------------------------------------------------------- state and log */
 
 let configured = false; // see CONFIGURES and snapshot()
-let initGate = { id: null, skip: false }; // BL-35: the timed-out push batch being applied or skipped, see handle()
+let initAccepted = null; // BL-35: the one timed-out push batch a fresh TV applies, see handle()
 const s = {
   camId: null,
   pinned: false,
@@ -1791,10 +1791,11 @@ function handle(raw, senderId) {
   }
   // BL-35: a phone that timed out waiting for this TV's first state pushes its choices stamped with init. The first
   // command of that batch decides for all of it: a TV already set up skips the whole batch (and replies with its state,
-  // which the phone adopts); a fresh TV applies all of it, even after the batch itself has set configured.
+  // which the phone adopts); a fresh TV applies all of it, even after the batch itself has set configured. Only one
+  // batch is ever accepted, so another phone's batch interleaved with it is skipped without cutting the accepted one short.
   if (cmd.init) {
-    if (initGate.id !== cmd.init) initGate = { id: cmd.init, skip: configured };
-    if (initGate.skip) return broadcast();
+    if (!configured && initAccepted === null) initAccepted = cmd.init;
+    if (cmd.init !== initAccepted) return broadcast();
   }
   note("command", cmd);
   const quiet = cmd.silent === true; // setup messages sent on connect: no on-TV flash
