@@ -7,11 +7,11 @@
 // loading receiver.html?debug=1 (or ?strip=1) instead. The registered receiver URL stays unchanged.
 import { CAMS, MIXES } from "./data.js";
 import { applyConfig, refreshFromSheet, listInfo, parseWebOnly } from "./config.js";
-import { videoRows, musicMixes, effectiveVideoMode, effectiveMusicMode, startSeconds, randomOther, preferLong, END_GUARD_S } from "./modes.js";
+import { videoRows, musicMixes, effectiveVideoMode, effectiveMusicMode, startSeconds, randomOther, weightedOther, preferLong, END_GUARD_S } from "./modes.js";
 import { camLocalTime, placeLine, rotationPool } from "./localtime.js";
 import { initTelemetry, capture, captureError, receiverTelemetryMessage, flushTelemetry, telemetryActive } from "./telemetry.js";
 
-export const BUILD = "2026-12-12.44"; // shown on the TV; bump on every receiver change
+export const BUILD = "2026-12-17.45"; // shown on the TV; bump on every receiver change
 const NAMESPACE = "urn:x-cast:com.windowseat";
 const CAF_URL = "https://www.gstatic.com/cast/sdk/libs/caf_receiver/v3/cast_receiver_framework.js";
 const YT_URL = "https://www.youtube.com/iframe_api";
@@ -158,7 +158,7 @@ function note(type, detail) {
 
 /* Modes: a recorded video of the active video mode, shaped like a cam so the one cam pipeline loads it. */
 const recActive = () => s.videoMode !== "live" && videoRows(s.videoMode).length > 0;
-const asCam = (r) => ({ id: r.id, title: r.title, country: r.country, city: r.city, place: r.city, region: "", type: "", tags: [], channel: r.channel, channelUrl: r.channelUrl, default: true, timezone: "", castable: true, castNote: "", webOnly: false, durationMin: r.durationMin });
+const asCam = (r) => ({ id: r.id, title: r.title, country: r.country, city: r.city, place: r.city, region: "", type: "", tags: [], channel: r.channel, channelUrl: r.channelUrl, default: true, timezone: "", castable: true, castNote: "", webOnly: false, durationMin: r.durationMin, prioritized: r.prioritized === true });
 const recRow = (id) => videoRows(s.videoMode).find((r) => r.id === id) || null;
 const mixList = () => musicMixes(s.musicMode);
 const camById = (id) => CAMS.find((c) => c.id === id) || (recRow(id) ? asCam(recRow(id)) : null);
@@ -753,7 +753,7 @@ function stepFrom(list, fromId, dir) {
 function pick(fromId, dir, auto = false) {
   const list = pool();
   if (!list.length) return null;
-  if (recActive()) return randomOther(list.map((c) => c.id), fromId || s.camId); // never the same video twice in a row
+  if (recActive()) return weightedOther(list, fromId || s.camId); // prioritized count twice, never the same video twice in a row
   const first = stepFrom(list, fromId, dir);
   const prevWeb = isWebOnlyCam(camById(fromId)) || isWebOnlyCam(camById(s.camId));
   if (!auto || dir < 0 || !prevWeb || !isWebOnlyCam(camById(first))) return first;
@@ -1204,7 +1204,7 @@ function createCamPlayer() {
         camMute();
         const list = pool();
         const wanted = wantedCam && castableById(wantedCam) && wantedFitsMode(wantedCam) ? wantedCam : null;
-        const first = wanted || (list[Math.floor(Math.random() * list.length)] || {}).id;
+        const first = wanted || (recActive() ? weightedOther(list) : (list[Math.floor(Math.random() * list.length)] || {}).id);
         if (first) beginLoad(first, wanted ? "cam" : "start");
         else idleNoCastable();
       },
@@ -1285,7 +1285,7 @@ function playMix(id) {
 /** Shuffle: a random mix, never the current one twice in a row. Off: the next one in sheet order. */
 function nextMix() {
   const mixes = mixList();
-  if (s.shuffle && mixes.length > 1) return playMix(randomOther(mixes.map((m) => m.id), s.mixId));
+  if (s.shuffle && mixes.length > 1) return playMix(weightedOther(mixes, s.mixId));
   const i = mixes.findIndex((m) => m.id === s.mixId);
   playMix(mixes[(i + 1) % mixes.length].id);
 }
@@ -2185,7 +2185,7 @@ function applyModes() {
   if (videoChanged) s.pinned = false; // Pin belongs to Live cams; it must not hold a recording on repeat
   if (wantedCam && !wantedFitsMode(wantedCam)) wantedCam = null;
   if (!mixById(s.mixId)) {
-    const id = randomOther(mixList().map((m) => m.id), s.mixId);
+    const id = weightedOther(mixList(), s.mixId);
     if (id && s.paused) {
       // Paused stays paused: just cue the replacement.
       clearTimeout(musicRetryTimer);
@@ -2198,7 +2198,8 @@ function applyModes() {
   if (videoChanged && camReady) {
     token++; // drop callbacks of a load for the other mode
     pending = null;
-    const id = randomOther(pool().map((c) => c.id), s.camId);
+    const list = pool();
+    const id = recActive() ? weightedOther(list, s.camId) : randomOther(list.map((c) => c.id), s.camId);
     if (id) beginLoad(id, "cam");
     else idleNoCastable();
   }

@@ -94,6 +94,10 @@ export function parseWebOnly(note, flag) {
 /** Split a tags cell on commas or pipes: trimmed, lowercase, no empties. */
 const parseTags = (v) => (Array.isArray(v) ? v : String(v || "").split(/[,|]/)).map((t) => String(t).trim().toLowerCase().slice(0, 40)).filter(Boolean).slice(0, 12);
 
+/** BL-35: the optional `decision` column (Library and Mixes tabs). Only "prioritize" (any case or spacing) marks a row
+ *  as prioritized, which gives it twice the weight in random picks. Blank, missing or any other value is a normal row. */
+export const parseDecision = (v) => String(v == null ? "" : v).trim().toLowerCase() === "prioritize";
+
 /** Library tab to validated rows. Needs the kind and mode columns (a missing tab can come back as another sheet's CSV,
  *  which has neither). in_rotation counts only when it says true; embeddable defaults to true when blank. */
 export function buildLibrary(csv) {
@@ -103,7 +107,7 @@ export function buildLibrary(csv) {
   if (!head.includes("kind") || !head.includes("mode")) return [];
   const out = [];
   for (const r of toObjects(rows)) {
-    const item = cleanLibraryRow({ ...r, id: r.youtube_id, durationMin: r.duration_min, inRotation: String(r.in_rotation || "").trim().toLowerCase() === "true", embeddable: truthy(r.embeddable, true), channelUrl: r.channel_url, title: r.name });
+    const item = cleanLibraryRow({ ...r, id: r.youtube_id, durationMin: r.duration_min, inRotation: String(r.in_rotation || "").trim().toLowerCase() === "true", embeddable: truthy(r.embeddable, true), channelUrl: r.channel_url, title: r.name, prioritized: parseDecision(r.decision) });
     if (item && !out.some((o) => o.kind === item.kind && o.mode === item.mode && o.id === item.id)) out.push(item);
   }
   return out;
@@ -128,6 +132,7 @@ function cleanLibraryRow(r) {
     embeddable: r.embeddable !== false,
     channel: String(r.channel || "YouTube").slice(0, 120),
     channelUrl: /^https:\/\//.test(r.channelUrl || "") ? r.channelUrl : `https://www.youtube.com/watch?v=${r.id}`,
+    prioritized: r.prioritized === true,
   };
 }
 
@@ -177,7 +182,7 @@ export function buildConfig(camsCsv, mixesCsv, libraryCsv) {
     if (!truthy(r.enabled, true)) continue;
     const base = knownMix.get(id) || {};
     const minutes = Number(r.minutes) || base.minutes || 60;
-    mixes.push({ id, title: r.title || base.title || id, en: r.title_en || base.en || r.title || id, minutes });
+    mixes.push({ id, title: r.title || base.title || id, en: r.title_en || base.en || r.title || id, minutes, prioritized: parseDecision(r.decision) });
   }
   return { cams, mixes, library: typeof libraryCsv === "string" ? buildLibrary(libraryCsv) : undefined, skipped };
 }
@@ -230,7 +235,7 @@ export function sanitize(cfg) {
   for (const m of cfg.mixes) {
     if (!m || !ID_RE.test(m.id) || seenMix.has(m.id)) continue;
     seenMix.add(m.id);
-    mixes.push({ id: m.id, title: String(m.title || m.id).slice(0, 200), en: String(m.en || m.title || m.id).slice(0, 200), minutes: Number(m.minutes) || 60 });
+    mixes.push({ id: m.id, title: String(m.title || m.id).slice(0, 200), en: String(m.en || m.title || m.id).slice(0, 200), minutes: Number(m.minutes) || 60, prioritized: m.prioritized === true });
   }
   const out = { cams, mixes };
   if (Array.isArray(cfg.library)) out.library = cfg.library.map(cleanLibraryRow).filter(Boolean);
