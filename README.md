@@ -8,7 +8,7 @@ Open it in a TV browser or cast a Chrome tab to an Android TV, pick a mix, and l
 
 - Cams: a curated set of public YouTube live cams across Japan, rotating every 30 or 60 seconds. Pin a feed to stay on it, or skip any feed.
 - Music: long mixes from [TOKYO CHILL LAB](https://www.youtube.com/channel/UCfsmpGXkHvQzOLAhCPML91Q). When one ends, the next starts.
-- Modes: when the sheet's optional Library tab has content, a picker on the phone (home and Cast remote) switches the TV between Live cams and Train ride, and the music mode. See `docs/modes.md`.
+- Modes: when the sheet's optional Library tab has content, four Window tiles (Live cams, Train ride, Night drive, Fireplace) switch what is on screen, and each window remembers its own music (Japanese chill rap, Anime lo-fi, or Holiday in December). See [Modes](#modes) and `docs/modes.md`.
 - Everything is embedded with the official YouTube player. Nothing is downloaded or restreamed. All video and music belong to their creators; see the credits on the page.
 
 ## Use it on your TV
@@ -19,19 +19,19 @@ Open it in a TV browser or cast a Chrome tab to an Android TV, pick a mix, and l
 
 ## Controls
 
-The control bar hides after 4 seconds. Any key, mouse move, or touch brings it back. The first key press only shows the bar, so nothing happens by accident.
+On the phone's own player, the controls fade 6 seconds after a tap, except while paused or while a drawer is open. A tap, a mouse move or a key brings them back. The first key press with the controls hidden only shows them, so nothing happens by accident. The chevron button at the bottom right shows or hides them.
 
 Remote:
 
 - Arrows: move around
 - OK: choose
-- Back: close a panel
+- Back: close a panel, then hide the controls
 
-Bar buttons: Previous cam, Pause or Play (the cam and the music), Next cam, rotation every 30s or 60s, Lite, Cams, Music, Vol down, Vol up (music only), Fullscreen, Open in TV browser, About. Pin cam is a separate pill under the caption; the cam is always muted.
+Local player, top to bottom: Home, Cast and Fullscreen at the top; the cam title and place; the status line with the Pin cam chip; Previous, Pause or Play (the cam and the music), Next; the music volume; Cams and Mix. The cam is always muted.
 
-Open in TV browser: opens a panel with a QR code and the address `https://window-seat-lemon.vercel.app/?tv=1` in large text. Scan it with your phone, then cast, or type the address in your TV browser. The QR code is drawn in your browser by `js/qr.js` (no external service). The same button is on the Start screen.
+Rotation settings (the Settings button in the Cams drawer): Skip sleeping cams (on by default, resets each visit), Change cam every 30 s or 60 s, Lite mode (local play only), Include web-only cams, and Cam view (Whole picture or Fill screen).
 
-Lite mode: the Lite button (saved in your browser, off by default) makes the page much lighter on a laptop. It asks for lower quality where YouTube allows (YouTube makes the final choice) and renders the cam in a smaller 1280x720 viewport that is scaled up to fill the screen, which nudges automatic quality down. It also fixes rotation at 60s (the 30s/60s button is disabled), and turns off all animations, transitions and gradient overlays.
+Lite mode (saved in your browser, off by default) makes the page much lighter on a laptop. It asks for lower quality where YouTube allows (YouTube makes the final choice) and renders the cam in a smaller 1280x720 viewport that is scaled up to fill the screen, which nudges automatic quality down. It also fixes rotation at 60 s and turns off all animations, transitions and gradient overlays.
 
 Keyboard:
 
@@ -40,15 +40,26 @@ Keyboard:
 | N or Next track | Next cam |
 | Previous track | Previous cam |
 | P | Pin or unpin the current cam |
-| M, or Enter/OK with nothing focused | Open or close the menu |
+| M | Show or hide the controls |
 | U | Mute or unmute music |
 | Space or Play/Pause | Play or pause the cam and the music (Space only when no button is focused) |
 | F | Fullscreen |
-| Esc, Backspace or Back | Close a panel, then the menu |
+| Esc, Backspace or Back | Close a panel, then hide the controls |
 
-The controls never hide on their own. Tap the quiet **Menu** button in the top right corner to open or close them; your choice is remembered.
+While casting, the shortcut keys that work are N, P, U, Space and the media keys, and they act on the TV.
 
-The Cams panel lets you choose which cams are in the rotation, watch any cam now, and turn the caption on or off. The Music panel lets you pick a mix, set the music volume, and shuffle. Your choices are saved in the browser.
+The Cams drawer lets you choose which cams are in the rotation (one region at a time or cam by cam), watch any cam now, and open Rotation settings. The Music drawer (the Mix button) lets you pick a genre and a mix, set the music volume, and shuffle. Tapping a cam or a mix plays it at once and the drawer stays open. Your choices are saved in the browser.
+
+## Modes
+
+Modes need the sheet's optional Library tab; without it the app plays Live cams with Japanese chill rap as before. Full details are in `docs/modes.md`.
+
+- **Windows:** Live cams (`live`), Train ride (`train`), Night drive (`drive`) and Fireplace (`fireplace`), as tiles on Home and on the casting remote. Recorded windows play muted videos from a random point, one after another.
+- **Music:** Japanese chill rap (`chill-rap`, the Mixes tab), Anime lo-fi (`anime-lofi`) and Holiday (`holiday`, December only). Each window remembers its own genre and mix (`musicByWindow`).
+- **Picker drawers:** a tap plays at once and the drawer stays open. The row reads Opening, then Playing, or Not playing after 20 seconds.
+- **Cams drawer regions:** each region opens or closes, with a tri-state checkbox that puts the whole region in or out of rotation. The region of the playing cam starts open.
+- **TV picker on first cast:** if you cast without picking anything on the phone first, the TV shows the windows with a 5 second countdown, then starts your remembered modes. Picking on the phone, or joining a TV that is already running, skips it.
+- **Prioritized rows:** a `decision` column set to `prioritize` on the Library tab or the Mixes tab makes that row twice as likely in random picks, never the same item twice in a row.
 
 ## Install as an app
 
@@ -66,6 +77,8 @@ Chrome on Android can cast Window Seat to a Google TV so the TV itself plays the
 - It needs a registered Cast Application ID, and your Cast device must be registered as a test device until the app is published.
 - Put the App ID in `js/cast-config.js` (`CAST_APP_ID`). While it is still the placeholder, the Cast button is hidden and the Cast SDK is not loaded.
 - The phone is only a remote whenever Cast is connecting or connected: it never plays locally then, and every control goes to the TV. To tell which build each side runs, see "Build" in About on the phone and the debug strip on the TV.
+- The casting remote shows the casting pill and Stop casting, a still of what is on the TV, Pin cam, Play or Pause, Next cam (Next video in a recorded window), the music volume, the Window tiles, the Cams (or Videos) and Music rows, and a footer with the connection status and TV build. It has no Previous cam button. On short phones such as 360x740 the layout tightens so every control, Stop casting included, fits above the fold.
+- Joining a TV that is already running keeps what it plays: the phone adopts the TV's window, music and cam. If the TV answers slowly, the phone's catch-up commands are tagged so a running TV ignores them and only a fresh TV applies them.
 - Debug the receiver in any browser with `receiver.html?debug=1`. It skips the Cast context and exposes `window.__receiver` (`state`, `send(cmd)`, `log`).
 - The service worker ignores the receiver files.
 
