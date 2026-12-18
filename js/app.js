@@ -1819,7 +1819,12 @@ function applyModeChange(send = true) {
 }
 
 function setVideoMode(value) {
-  if (!videoModeAvailable(value) || windowId() === value) return;
+  if (!videoModeAvailable(value)) return;
+  if (windowId() === value) {
+    // BL-35: the TV's picker is up with this window highlighted: the tap is still the pick, so the TV closes it at once.
+    if (isCasting() && remoteState().tvPicker === true) remoteModes(value, state.musicMode);
+    return;
+  }
   state.videoMode = value;
   state.pinned = false;
   musicTab = null;

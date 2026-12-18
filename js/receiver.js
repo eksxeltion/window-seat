@@ -118,6 +118,11 @@ function stopWithTelemetry(reason, stop) {
 /* ---------------------------------------------------------------- state and log */
 
 let configured = false; // see CONFIGURES and snapshot()
+// BL-35: picker eligibility. Not `configured`: a phone whose first reply came late sends its silent setup (cams, pin, ...)
+// before its held-back modes, so the TV is configured by that same push. A TV someone set up has had a modes command
+// (every phone sends one on push, join and resume) or a command from a tap (not silent), so either one rules it out.
+let modesSeen = false;
+let setUpByTap = false;
 const picker = { open: false, used: false, endAt: 0, timer: 0, tick: 0, closedBy: "" }; // BL-35 first-cast picker (see openPicker)
 const s = {
   camId: null,
@@ -1913,7 +1918,8 @@ function handle(raw, senderId) {
       applyModes();
       // BL-35: the first cast from a phone where nothing was picked yet: the TV offers its picker over these (remembered)
       // modes, once per page life and only on a TV nobody has set up.
-      if (cmd.pickOnTv === true && !configured && !picker.used) openPicker();
+      if (cmd.pickOnTv === true && !modesSeen && !setUpByTap && !picker.used) openPicker();
+      modesSeen = true;
       if (!quiet) flash(`${s.videoMode} / ${s.musicMode}`);
       break;
     case "keepPaused":
@@ -1943,7 +1949,10 @@ function handle(raw, senderId) {
     default:
       return;
   }
-  if (CONFIGURES.has(cmd.type) && !(cmd.type === "mix" && !mixById(cmd.id)) && !(cmd.type === "cam" && !castableById(cmd.id))) configured = true;
+  if (CONFIGURES.has(cmd.type) && !(cmd.type === "mix" && !mixById(cmd.id)) && !(cmd.type === "cam" && !castableById(cmd.id))) {
+    configured = true;
+    if (!quiet) setUpByTap = true;
+  }
   broadcast();
 }
 

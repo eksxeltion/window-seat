@@ -329,7 +329,7 @@ export function remoteVolume(v) {
 
 /** What the TV reports (or the phone just asked for): read only, for the Mix and Cams sheets while casting. */
 export function remoteState() {
-  return { mixId: remote.mixId, mixTitle: remote.mixTitle, volume: remote.volume, muted: !!remote.muted, paused: !!remote.paused, shuffle: remote.shuffle !== false, ...tvModes, interval: remote.interval === 30 ? 30 : 60, failedCams: Array.isArray(remote.failedCams) ? remote.failedCams.slice() : [] };
+  return { mixId: remote.mixId, mixTitle: remote.mixTitle, volume: remote.volume, muted: !!remote.muted, paused: !!remote.paused, shuffle: remote.shuffle !== false, ...tvModes, interval: remote.interval === 30 ? 30 : 60, failedCams: Array.isArray(remote.failedCams) ? remote.failedCams.slice() : [], tvPicker: remote.tvPicker === true };
 }
 
 /** Shuffle for this session: the TV picks the next mix itself when one ends, so it follows the phone's switch.

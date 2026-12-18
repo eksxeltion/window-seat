@@ -5,6 +5,9 @@ b) A window picked on the phone before casting: no pickOnTv, no picker.
 c) A pick on the phone during the countdown: the picker goes at once and the chosen window plays (setup messages sent
    on connect never close it).
 d) Joining a TV that is already set up: nothing is pushed, and a set-up TV never shows the picker.
+e) A fresh TV that answers after the probe timeout: the silent setup goes first and the held-back modes (pickOnTv)
+   follow; the TV still shows its picker. A TV another phone set up (its modes seen) still skips it.
+f) The already-highlighted window tapped on the phone during the countdown: a normal modes command, the picker goes.
 Phone and TV are separate pages (mock Cast sender, receiver.html?debug=1): what the phone sent is replayed into the TV.
 Fake YouTube, tests/fixture_library.csv. Screenshots go to $WS_SHOTS_DIR when set.
 Usage: test_tv_first_cast_picker.py BASE_URL"""
@@ -229,6 +232,55 @@ with sync_playwright() as p:
     replay(rd, raw_sent(pd) + [json.dumps({"type": "modes", "video": "train", "music": "anime-lofi", "silent": True, "pickOnTv": True})])
     rd.wait_for_timeout(500)
     check("d: a set-up TV never shows the picker", picker(rd)["used"] is False and not rd.is_visible("#tv-picker"))
+
+    # ---------------------------------------------------------------- e) a fresh TV that replies late
+    pe = phone()
+    pe.evaluate("()=>__mockCast.start()")
+    pe.wait_for_timeout(3200)  # past the 2.5 s probe: the phone pushes, the modes are owed
+    before = [d["type"] for d in sent(pe)]
+    check("e: no modes before the TV replies", "modes" not in before and "cams" in before, str(before))
+    pe.evaluate("()=>__mockCast.reply({type:'state',configured:false})")
+    pe.wait_for_selector("#remote:not([hidden])")
+    pe.wait_for_timeout(400)
+    all_e = sent(pe)
+    types = [d["type"] for d in all_e]
+    em = [d for d in all_e if d["type"] == "modes"]
+    check("e: the owed modes carry pickOnTv after the setup", em and em[0].get("pickOnTv") is True and types.index("modes") > types.index("cams"), str(types))
+    re_ = receiver()
+    replay(re_, raw_sent(pe))
+    pk = picker(re_)
+    check("e: the TV is configured by the setup before the modes", re_.evaluate("()=>__receiver.state.configured") is True)
+    check("e: a late reply still shows the picker", pk["open"] and pk["visible"] and pk["highlighted"] == "train", str(pk))
+    # a TV another phone already pushed to (silent setup with its own modes) is set up: the late phone's picker is skipped
+    rs = receiver()
+    replay(rs, [json.dumps({"type": "modes", "video": "fireplace", "music": "holiday", "silent": True}), json.dumps({"type": "volume", "value": 40, "silent": True})])
+    replay(rs, raw_sent(pe))
+    rs.wait_for_timeout(300)
+    check("e: a TV set up by another phone skips the picker", picker(rs)["used"] is False and not rs.is_visible("#tv-picker"))
+
+    # ---------------------------------------------------------------- f) the highlighted window tapped during the countdown
+    pf = phone()
+    cast(pf)
+    rf = receiver()
+    replay(rf, raw_sent(pf))
+    check("f: the picker is up", picker(rf)["open"] and picker(rf)["highlighted"] == "train")
+    pf.evaluate("(st)=>__mockCast.reply(Object.assign({}, st, {type:'state'}))", rf.evaluate("()=>__receiver.state"))
+    pf.wait_for_timeout(300)
+    n = len(raw_sent(pf))
+    pf.click('#remote-modes [data-value="train"]')
+    tap = raw_sent(pf)[n:]
+    tm = [json.loads(d) for d in tap if json.loads(d)["type"] == "modes"]
+    check("f: tapping the active window still sends a modes command", len(tm) == 1 and tm[0]["video"] == "train" and not tm[0].get("silent") and "pickOnTv" not in tm[0], str(tm))
+    replay(rf, tap)
+    pk = picker(rf)
+    check("f: the picker closes at once", pk["open"] is False and pk["closedBy"] == "phone", str(pk))
+    check("f: the window stays", rf.evaluate("()=>__receiver.state.videoMode") == "train")
+    pf.evaluate("(st)=>__mockCast.reply(Object.assign({}, st, {type:'state'}))", rf.evaluate("()=>__receiver.state"))
+    pf.wait_for_timeout(300)
+    n = len(raw_sent(pf))
+    pf.click('#remote-modes [data-value="train"]')
+    pf.wait_for_timeout(200)
+    check("f: with no picker up the same tap sends nothing", not [d for d in raw_sent(pf)[n:] if json.loads(d)["type"] == "modes"])
 
     check("no page errors", not errs, "; ".join(errs[:3]))
     b.close()
