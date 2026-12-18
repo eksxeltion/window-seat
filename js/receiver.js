@@ -199,6 +199,7 @@ function snapshot() {
     pinned: s.pinned,
     // True once any sender set up or changed playback: a new phone session then joins instead of pushing its choices.
     configured,
+    initAccepted, // BL-35: the timed-out batch this TV took (null if none), so a phone that timed out knows if it was its own
     interval: s.interval,
     volume: s.volume,
     muted: s.muted,

@@ -395,7 +395,14 @@ export function sendConfigToTv() {
   // Joining a running TV, or still asking whether to, must not replace its lists with this phone's copy
   // (a late sheet fetch on this phone can finish after the join; the TV fetches the sheet itself).
   if (session.__wsProbe || session.__wsPending === "probe" || session.__wsJoined) return;
-  send({ type: "config", source: listInfo.source, ...currentConfig(), silent: true }, { silent: true });
+  // After a timed-out push and before the TV has said whose batch it took: part of that batch, so a set-up TV skips it.
+  const outer = initTag;
+  if (session.__wsInitTag) initTag = session.__wsInitTag;
+  try {
+    send({ type: "config", source: listInfo.source, ...currentConfig(), silent: true }, { silent: true });
+  } finally {
+    initTag = outer;
+  }
 }
 
 function liveCastState() {
@@ -474,9 +481,11 @@ function onMessage(_ns, raw) {
   lastReplyAt = Date.now();
   warnedNoReply = false;
   // The push went out before any reply (timeout): the modes were held back. A fresh TV gets them now, a set-up one keeps its own.
+  // Our own batch counts as fresh too: a TV that accepted it reports configured, and initAccepted names the batch.
+  const ownBatch = !!(session && session.__wsInitTag && msg.initAccepted === session.__wsInitTag);
   if (session && session.__wsModesOwed) {
     session.__wsModesOwed = false;
-    if (msg.configured !== true) sendOwedModes(session);
+    if (msg.configured !== true || ownBatch) sendOwedModes(session);
   }
   if (msg.configured === true) {
     tvModes = { videoMode: msg.videoMode || null, musicMode: msg.musicMode || null };
@@ -493,6 +502,19 @@ function onMessage(_ns, raw) {
   setRemoteStatus("Connected");
   renderRemote();
   if (probe) settleInit(probe, probe.__wsJoined);
+  else if (session && session.__wsInitTag && msg.configured === true) settleTimedOut(session, ownBatch);
+}
+
+/* BL-35: the first configured state after a timed-out push says whose batch the TV took. Ours: this phone set the TV up.
+   Another one (or none: the TV was already set up and skipped ours): a join, so adopt the TV's pool and rules as
+   settleInit does, and never push this phone's lists over it later. Once. */
+function settleTimedOut(s, ownBatch) {
+  s.__wsInitTag = null;
+  s.__wsModesOwed = false; // a set-up TV keeps its own modes
+  if (ownBatch) return;
+  s.__wsJoined = true;
+  logEvent("the TV kept another batch or its own setup: adopting its state");
+  if (hooks.onJoin) quietly(() => hooks.onJoin(remote));
 }
 
 /* New session, first state (or none in time): join a TV another sender set up, else push this phone's choices. Once. */
@@ -849,7 +871,7 @@ export function castDebugInfo() {
 
 /** Push the phone's choices to the TV (first connect), then ask for its state. */
 function pushChoices(timedOut = false) {
-  if (timedOut) initTag = Math.random().toString(36).slice(2, 10);
+  if (timedOut) initTag = session.__wsInitTag = Math.random().toString(36).slice(2, 10); // kept for the owed modes and the settle
   try {
     pushChoicesNow(timedOut);
   } finally {
@@ -885,9 +907,15 @@ function pushChoicesNow(timedOut) {
 /** A fresh TV that answered late: the modes, then the picks that may belong to them. */
 function sendOwedModes(s) {
   const local = hooks.getLocal();
-  pushModes(local, s);
-  if (local.camId) send({ type: "cam", id: local.camId, silent: true }, { silent: true });
-  send({ type: "mix", id: local.mixId, silent: true }, { silent: true });
+  // Part of the timed-out batch: stamped with its tag, so a TV that took another phone's batch skips these too.
+  initTag = s.__wsInitTag || null;
+  try {
+    pushModes(local, s);
+    if (local.camId) send({ type: "cam", id: local.camId, silent: true }, { silent: true });
+    send({ type: "mix", id: local.mixId, silent: true }, { silent: true });
+  } finally {
+    initTag = null; // user taps are never stamped
+  }
 }
 
 /** CAF dispatches SESSION_ENDED while getCurrentSession() still returns the ending session, so a current
