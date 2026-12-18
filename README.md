@@ -56,7 +56,7 @@ Modes need the sheet's optional Library tab; without it the app plays Live cams 
 
 - **Windows:** Live cams (`live`), Train ride (`train`), Night drive (`drive`) and Fireplace (`fireplace`), as tiles on Home and on the casting remote. Recorded windows play muted videos from a random point, one after another.
 - **Music:** Japanese chill rap (`chill-rap`, the Mixes tab), Anime lo-fi (`anime-lofi`) and Holiday (`holiday`, December only). Each window remembers its own genre and mix (`musicByWindow`).
-- **Picker drawers:** a tap plays at once and the drawer stays open. The row reads Opening, then Playing, or Not playing after 20 seconds.
+- **Picker drawers:** a tap plays at once and the drawer stays open. A mix row reads Opening, then Playing, or Not playing after 20 seconds; a cam that fails shows Unavailable right now.
 - **Cams drawer regions:** each region opens or closes, with a tri-state checkbox that puts the whole region in or out of rotation. The region of the playing cam starts open.
 - **TV picker on first cast:** if you cast without picking anything on the phone first, the TV shows the windows with a 5 second countdown, then starts your remembered modes. Picking on the phone, or joining a TV that is already running, skips it.
 - **Prioritized rows:** a `decision` column set to `prioritize` on the Library tab or the Mixes tab makes that row twice as likely in random picks, never the same item twice in a row.
