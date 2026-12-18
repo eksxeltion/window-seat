@@ -1,5 +1,6 @@
 """BL-35 Phase 2: collapsible regions in the Cams drawer, with a tri-state region checkbox.
-a) Opening the drawer opens only the region of the cam playing; the rest start closed (the first region when nothing plays).
+a) Opening the drawer opens only the region of the cam playing; the rest start closed (the first region with an available
+   cam when nothing plays). A new search query reopens regions closed by hand under the previous query.
 b) A tap on a region heading opens or closes it.
 c) The region checkbox is checked (all in rotation), unchecked (none) or indeterminate (some); a tap on it puts every cam
    of the region in or out of rotation, without opening or closing the region or the drawer, and a casting TV gets the pool.
@@ -143,6 +144,21 @@ with sync_playwright() as p:
     pg.evaluate("()=>{__windowSeat.state.currentCamId=null}")
     open_cams(pg)
     check("a) nothing playing: the first region opens", expanded(pg) == ["Japan"], expanded(pg))
+    close_cams(pg)
+    # Nothing playing and every cam of the first region unavailable: the first region with a usable row opens instead.
+    pg.evaluate(f"()=>{{__windowSeat.state.failed.add('{SHINJUKU}'); __windowSeat.state.failed.add('{NAHA}')}}")
+    open_cams(pg)
+    check("a) nothing playing, Japan all unavailable: Europe opens, not a fully closed list", expanded(pg) == ["Europe"], expanded(pg))
+    close_cams(pg)
+    pg.evaluate(f"()=>{{__windowSeat.state.failed.delete('{SHINJUKU}'); __windowSeat.state.failed.delete('{NAHA}')}}")
+    # A region closed under one search reopens when the query is replaced (no empty value in between).
+    open_cams(pg)
+    pg.fill("#cams-search", "shinjuku")
+    check("search: a query opens the matching region", expanded(pg) == ["Japan"], expanded(pg))
+    pg.click(f"{sec('Japan')} [data-action=region-toggle]")
+    check("search: the matching region can be closed by hand", expanded(pg) == [], expanded(pg))
+    pg.fill("#cams-search", "tokyo")
+    check("search: replacing the query reopens the closed region", expanded(pg) == ["Japan"], expanded(pg))
     close_cams(pg)
     pg.evaluate(f"()=>{{__windowSeat.state.currentCamId='{target}'}}")
 

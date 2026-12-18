@@ -1962,7 +1962,8 @@ function toggleInRotationFilter() {
 function setCamsQuery(text) {
   const was = camsUI.query;
   camsUI.query = String(text || "").trim().toLowerCase();
-  if (camsUI.query && !was) camsUI.collapsed.clear();
+  // Any new nonempty query reopens every region, so a region closed under the old query cannot hide new matches.
+  if (camsUI.query && camsUI.query !== was) camsUI.collapsed.clear();
   renderCamsPanel();
 }
 
@@ -2047,10 +2048,13 @@ function undoBulk() {
 const capital = (t) => (t ? t[0].toUpperCase() + t.slice(1) : "");
 
 /* BL-35: collapsible regions. The region of the cam on screen opens, the rest start closed (the first region with cams
-   when nothing is playing). A filter that narrows the list opens every region so no match hides behind a heading. */
+   with a usable main-list row when nothing is playing). A filter that narrows the list opens every region so no match hides behind a heading. */
 function resetCollapsed() {
   const cam = camById(showingCamId());
-  const have = REGIONS.filter((r) => CAMS.some((c) => regionOf(c) === r));
+  // Same availability test as renderCamsPanel: unavailable and phone-only (casting) cams sit in the separate list.
+  const casting = isCasting();
+  const failed = failedIds();
+  const have = REGIONS.filter((r) => CAMS.some((c) => regionOf(c) === r && !unavailableReason(c, casting, failed)));
   const open = cam && have.includes(regionOf(cam)) ? regionOf(cam) : have[0] || REGIONS[0];
   camsUI.collapsed = new Set(REGIONS.filter((r) => r !== open));
 }
