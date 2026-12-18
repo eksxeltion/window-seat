@@ -149,3 +149,54 @@ html[data-cam-view="fill"] #cam iframe, html[data-cam-view="fill"] #cam-player {
 #debug-strip::first-line { font-size: 0.7em; letter-spacing: 0.12em; color: rgba(255, 255, 255, 0.5); }
 #debug-strip.has-error { color: #e8a3a3; }
 #debug-strip[hidden] { display: none; }
+
+/* BL-35 first-cast picker: a night veil over the picture, the windows as wide tiles, the remembered one lit, and a
+   quiet 5 second ring. Sized in --tv-px so 1280x720 and 1920x1080 read the same from the couch. */
+#tv-picker {
+  position: fixed; inset: 0; z-index: 4; display: flex; align-items: center; justify-content: center; pointer-events: none;
+  background: radial-gradient(ellipse at 50% 45%, rgba(10, 26, 38, 0.72) 0%, rgba(10, 26, 38, 0.92) 70%, rgba(10, 26, 38, 0.97) 100%);
+  opacity: 0; transition: opacity 700ms var(--ease-standard);
+}
+#tv-picker[hidden] { display: none; }
+#tv-picker.on { opacity: 1; transition: opacity 600ms var(--ease-emphasized-decel); }
+#tv-picker-inner { display: flex; flex-direction: column; align-items: center; gap: calc(var(--tv-px) * 56); }
+#tv-picker-head {
+  margin: 0; font-family: var(--font-display); font-weight: 600; font-size: calc(var(--tv-px) * 64); line-height: 1.1;
+  letter-spacing: -0.02em; color: var(--color-overlay-ink);
+}
+#tv-picker-tiles { display: flex; gap: calc(var(--tv-px) * 32); }
+.tvp-tile {
+  display: flex; flex-direction: column; width: calc(var(--tv-px) * 360); opacity: 0.55;
+  transform: scale(0.96); transition: opacity 400ms var(--ease-standard), transform 400ms var(--ease-standard);
+}
+.tvp-tile img {
+  width: 100%; aspect-ratio: 16 / 9; object-fit: cover; display: block; background: var(--color-field);
+  border-radius: calc(var(--tv-px) * 20); outline: calc(var(--tv-px) * 4) solid transparent; outline-offset: calc(var(--tv-px) * 6);
+}
+.tvp-tile.on { opacity: 1; transform: scale(1.04); }
+.tvp-tile.on img { outline-color: var(--color-accent-night); }
+.tvp-title {
+  margin-top: calc(var(--tv-px) * 24); font-size: calc(var(--tv-px) * 34); line-height: calc(var(--tv-px) * 42); font-weight: 600;
+  color: var(--color-overlay-ink); text-align: center;
+}
+.tvp-sub {
+  margin-top: calc(var(--tv-px) * 4); font-size: calc(var(--tv-px) * 26); line-height: calc(var(--tv-px) * 34); font-weight: 500;
+  color: var(--color-accent-night); text-align: center;
+}
+#tv-picker-clock { position: relative; width: calc(var(--tv-px) * 112); height: calc(var(--tv-px) * 112); }
+#tv-picker-clock svg { position: absolute; inset: 0; width: 100%; height: 100%; transform: rotate(-90deg); }
+#tv-picker-clock circle { fill: none; stroke-width: 3; }
+.tvp-track { stroke: var(--color-overlay-line); }
+.tvp-ring { stroke: var(--color-accent-night); stroke-linecap: round; stroke-dasharray: 289.03; stroke-dashoffset: 0; }
+#tv-picker.on .tvp-ring { animation: tvp-ring var(--tvp-ms, 5000ms) linear forwards; }
+@keyframes tvp-ring { to { stroke-dashoffset: 289.03; } }
+#tv-picker-count {
+  position: absolute; inset: 0; display: flex; align-items: center; justify-content: center;
+  font-family: var(--font-display); font-size: calc(var(--tv-px) * 52); font-weight: 600; font-variant-numeric: tabular-nums;
+  color: var(--color-overlay-ink);
+}
+@media (prefers-reduced-motion: reduce) {
+  #tv-picker, #tv-picker.on, .tvp-tile { transition: none; }
+  #tv-picker.on .tvp-ring { animation: none; }
+}
+html.tvp-open #safe { visibility: hidden; }

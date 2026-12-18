@@ -363,14 +363,18 @@ export function sendSettingsToTv(settings = hooks && hooks.getLocal ? hooks.getL
 
 /** Modes framework (docs/modes.md): the phone's video and music mode. Sent like the settings: on a new session, on resume
  *  and join, and on every change (remoteModes). An older receiver ignores the unknown type. */
-export function sendModesToTv(local = hooks && hooks.getLocal ? hooks.getLocal() : {}, s = session) {
+export function sendModesToTv(local = hooks && hooks.getLocal ? hooks.getLocal() : {}, s = session, { pickOnTv = false } = {}) {
   if (!s || s !== session) return;
-  send({ type: "modes", video: local.wantVideo || local.videoMode || "live", music: local.wantMusic || local.musicMode || "chill-rap", silent: true }, { silent: true });
+  const cmd = { type: "modes", video: local.wantVideo || local.videoMode || "live", music: local.wantMusic || local.musicMode || "chill-rap", silent: true };
+  if (pickOnTv) cmd.pickOnTv = true;
+  send(cmd, { silent: true });
 }
 
 function pushModes(local, s) {
   s.__wsPushedModes = true;
-  sendModesToTv(local, s);
+  // BL-35: the first push to a fresh TV. Nothing picked on this phone yet: the TV offers its own picker over these modes.
+  // An older receiver ignores the unknown field and plays them as before.
+  sendModesToTv(local, s, { pickOnTv: local.pickedOnPhone === false });
 }
 
 /** The Library has just arrived here: repeat the modes this phone pushed, only while the TV has not yet said it is set
