@@ -11,7 +11,7 @@ import { videoRows, musicMixes, effectiveVideoMode, effectiveMusicMode, startSec
 import { camLocalTime, placeLine, rotationPool } from "./localtime.js";
 import { initTelemetry, capture, captureError, receiverTelemetryMessage, flushTelemetry, telemetryActive } from "./telemetry.js";
 
-export const BUILD = "2026-12-12.44"; // shown on the TV; bump on every receiver change
+export const BUILD = "2026-12-17.48"; // shown on the TV; bump on every receiver change
 const NAMESPACE = "urn:x-cast:com.windowseat";
 const CAF_URL = "https://www.gstatic.com/cast/sdk/libs/caf_receiver/v3/cast_receiver_framework.js";
 const YT_URL = "https://www.youtube.com/iframe_api";
@@ -118,6 +118,7 @@ function stopWithTelemetry(reason, stop) {
 /* ---------------------------------------------------------------- state and log */
 
 let configured = false; // see CONFIGURES and snapshot()
+let initGate = { id: null, skip: false }; // BL-35: the timed-out push batch being applied or skipped, see handle()
 const s = {
   camId: null,
   pinned: false,
@@ -1787,6 +1788,13 @@ function handle(raw, senderId) {
     note("command", { type: "telemetry", on: cmd.on === true });
     receiverTelemetryMessage(cmd, senderId);
     return;
+  }
+  // BL-35: a phone that timed out waiting for this TV's first state pushes its choices stamped with init. The first
+  // command of that batch decides for all of it: a TV already set up skips the whole batch (and replies with its state,
+  // which the phone adopts); a fresh TV applies all of it, even after the batch itself has set configured.
+  if (cmd.init) {
+    if (initGate.id !== cmd.init) initGate = { id: cmd.init, skip: configured };
+    if (initGate.skip) return broadcast();
   }
   note("command", cmd);
   const quiet = cmd.silent === true; // setup messages sent on connect: no on-TV flash

@@ -81,6 +81,32 @@ class Link:
             self.pg.wait_for_timeout(50)
 
 
+class SlowLink(Link):
+    """Like Link, but the TV's replies reach the phone only after hold_ms (a TV that answers the join probe late)."""
+
+    def __init__(self, pg, rx, hold_ms):
+        super().__init__(pg, rx)
+        self.release_at, self.held = time.time() + hold_ms / 1000, []
+
+    def pump(self, ms):
+        end = time.time() + ms / 1000
+        while True:
+            out = self.pg.evaluate("(i)=>__mockCast.sent.slice(i).map(m=>m.data)", self.p)
+            self.p += len(out)
+            for data in out:
+                self.rx.evaluate("(d)=>__receiver.send(d, 'phone')", data)
+            back = self.rx.evaluate("(i)=>__ctx.sent.slice(i).map(s=>s.msg)", self.t)
+            self.t += len(back)
+            self.held += back
+            if time.time() >= self.release_at:
+                for m in self.held:
+                    self.pg.evaluate("(m)=>__mockCast.reply(m)", m)
+                self.held = []
+            if time.time() >= end:
+                return
+            self.pg.wait_for_timeout(50)
+
+
 with sync_playwright() as p:
     b = p.chromium.launch()
 
@@ -361,6 +387,82 @@ with sync_playwright() as p:
     check("(j) late sendConfigToTv sends no config", [m["type"] for m in sent(pg)].count("config") == n_cfg)
     check(f"(j) TV keeps its lists after the late fetch ({now_lists} vs {tv_lists})", now_lists == tv_lists)
     check(f"(j) TV keeps its cam, mix and pool ({st['camId']}, {st['mixId']}, {st['poolIds']})", st["camId"] == tv_cam and st["mixId"] == tv_mix and st["poolIds"] == pool)
+    rx.close(); pg.context.close()
+
+    # ------------------------------------------------------------ (k) BL-35: a set-up TV whose reply comes after the probe timeout
+    HOLD = 4000  # longer than the 2.5 s probe timeout
+    rx, pg = tv(), phone()
+    for page in (rx, pg):
+        lists(page)
+    rx.reload(); rx.wait_for_timeout(2500); rx.evaluate(MOCK_CTX)
+    pg.reload(); pg.wait_for_timeout(2500)
+    ids = None  # the fixture lists, not the built-in ones
+    ph_cam, ph_mix = pg.evaluate("()=>[__windowSeat.currentCamId(), __windowSeat.currentMixId()]")
+    rx.evaluate("()=>__receiver.send({type:'modes', video:'fireplace', music:'anime-lofi'}, 'other')")
+    other_sender(rx, ph_cam, ph_mix)
+    rx.wait_for_timeout(1500)  # Fireplace swaps the live cam for one of its videos: snapshot after that
+    before = tvst(rx)
+    keep = lambda st: {k: st.get(k) for k in ("camId", "mixId", "pinned", "paused", "volume", "videoMode", "musicMode", "poolIds", "interval")}
+    print("(k) TV before:", keep(before))
+    check("(k) TV configured by the other sender, fireplace with lo-fi", before["configured"] is True and [before["videoMode"], before["musicMode"]] == ["fireplace", "anime-lofi"])
+    link = SlowLink(pg, rx, HOLD)
+    pg.evaluate("()=>__mockCast.start()")
+    link.pump(3200)  # past the probe timeout, replies still held
+    msgs = sent(pg)
+    print("(k) sent:", [(m["type"], m.get("init")) for m in msgs])
+    check("(k) the probe getState carries no init", msgs and msgs[0]["type"] == "getState" and "init" not in msgs[0])
+    batch = [m for m in msgs[1:] if m["type"] not in ("debug", "telemetry")]  # debug and telemetry go out on connect, not in the push
+    tags = {m.get("init") for m in batch}
+    check(f"(k) the timed-out push went out ({setup_of(batch)})", all(setup_of(batch).count(t) == 1 for t in SETUP if t != "cam"))
+    check(f"(k) every command of the timed-out push carries the same init ({tags})", len(tags) == 1 and None not in tags)
+    check("(k) the push holds the modes back", "modes" not in [m["type"] for m in msgs])
+    check(f"(k) the TV skipped the whole batch before any reply arrived ({keep(tvst(rx))})", keep(tvst(rx)) == keep(before))
+    link.pump(2000)  # the held replies arrive
+    st = tvst(rx)
+    check(f"(k) TV keeps its cam, mix, pin, pause, volume, modes ({keep(st)})", keep(st) == keep(before))
+    check("(k) no modes sent after the late reply from a set-up TV", "modes" not in [m["type"] for m in sent(pg)])
+    check(f"(k) phone adopts the TV's cam ({pg.text_content('#remote-cam')!r} vs {st['camTitle']!r})", st["camTitle"] and pg.text_content("#remote-cam") == st["camTitle"])
+    check(f"(k) phone adopts the TV's mix ({pg.text_content('#remote-mix')!r} vs {st['mixTitle']!r})", st["mixTitle"] and pg.text_content("#remote-mix") == st["mixTitle"])
+    check("(k) phone adopts paused and pinned", pg.text_content("#remote-play") == "Play" and pg.get_attribute("#remote-pin", "aria-pressed") == "true")
+    check("(k) phone adopts the TV's window", pg.get_attribute('#remote-modes [data-value="fireplace"]', "aria-checked") == "true")
+    # A tap after the join is a normal command: no init, and the TV applies it (Pin is hidden in Fireplace: use Play).
+    n = len(sent(pg))
+    pg.click("#remote-play")
+    link.pump(800)
+    taps = sent(pg)[n:]
+    print("(k) after the tap:", [(m["type"], m.get("init")) for m in taps])
+    check(f"(k) the tap goes out without init ({taps})", any(m["type"] == "pause" for m in taps) and all("init" not in m for m in taps))
+    check("(k) the TV applies the tap: playing", tvst(rx)["paused"] is False)
+    rx.close(); pg.context.close()
+
+    # ------------------------------------------------------------ (l) BL-35: a fresh TV whose reply comes after the probe timeout
+    rx, pg = tv(), phone()
+    pg.evaluate("()=>{__windowSeat.state.volume = 35}")
+    ph_cam, ph_mix = pg.evaluate("()=>[__windowSeat.currentCamId(), __windowSeat.currentMixId()]")
+    check("(l) TV not configured yet", tvst(rx)["configured"] is False)
+    link = SlowLink(pg, rx, HOLD)
+    pg.evaluate("()=>__mockCast.start()")
+    link.pump(3200)
+    msgs = sent(pg)
+    batch = [m for m in msgs[1:] if m["type"] not in ("debug", "telemetry")]
+    tags = {m.get("init") for m in batch}
+    print("(l) sent:", [(m["type"], m.get("init")) for m in msgs])
+    check(f"(l) every command of the timed-out push carries the same init ({tags})", setup_of(batch) and len(tags) == 1 and None not in tags)
+    st = tvst(rx)
+    check(f"(l) the whole batch applied, also after the first command set configured ({st['camId']}, {st['mixId']}, {st['volume']})",
+          st["configured"] is True and st["camId"] == ph_cam and st["mixId"] == ph_mix and st["volume"] == 35 and st["pinned"] is False)
+    link.pump(2000)
+    msgs = sent(pg)
+    owed = [m for m in msgs if m["type"] == "modes"]
+    check(f"(l) the late reply from a fresh TV sends the owed modes, without init ({owed})", len(owed) == 1 and "init" not in owed[0])
+    st = tvst(rx)
+    check(f"(l) TV still plays the phone's cam and mix ({st['camId']}, {st['mixId']})", st["camId"] == ph_cam and st["mixId"] == ph_mix)
+    n = len(msgs)
+    pg.click("#remote-pin")
+    link.pump(800)
+    taps = sent(pg)[n:]
+    check(f"(l) a later tap carries no init and applies ({taps}, pinned {tvst(rx)['pinned']})",
+          any(m["type"] == "pin" for m in taps) and all("init" not in m for m in taps) and tvst(rx)["pinned"] is True)
     rx.close(); pg.context.close()
     b.close()
 

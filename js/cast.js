@@ -89,12 +89,16 @@ function errText(raw) {
 /* Send one command to the TV over the custom namespace. Errors and missing replies are shown, never swallowed. */
 const lastSendOf = {}; // command type -> generation, so a late retry never overrides a newer command
 let sendGen = 0;
+// BL-35: set only while pushChoices runs after the probe timed out. Every command of that push carries it as init, so a
+// TV that was already set up (its reply was just slow) skips the whole batch and keeps its own state.
+let initTag = null;
 
 function send(cmd, opts = {}) {
   if (!session) {
     if (!opts.silent) say(remoteOn ? "Still connecting to the TV..." : "Not connected to the TV. Tap Cast again.");
     return;
   }
+  if (initTag) cmd.init = initTag; // on the object itself, so a retry of this command still carries it
   const sentAt = Date.now();
   const gen = opts.gen || ++sendGen;
   if (!opts.retried) lastSendOf[cmd.type] = gen;
@@ -845,6 +849,15 @@ export function castDebugInfo() {
 
 /** Push the phone's choices to the TV (first connect), then ask for its state. */
 function pushChoices(timedOut = false) {
+  if (timedOut) initTag = Math.random().toString(36).slice(2, 10);
+  try {
+    pushChoicesNow(timedOut);
+  } finally {
+    initTag = null; // later commands (held taps, user taps) are never stamped
+  }
+}
+
+function pushChoicesNow(timedOut) {
   const local = hooks.getLocal();
   const mix = MIXES.find((m) => m.id === local.mixId);
   confirmed = { camId: null, mixId: null, failed: [] };
