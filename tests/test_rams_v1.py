@@ -19,7 +19,7 @@ SHOTS = os.environ.get("WS_SHOT_DIR", "")
 STORE = "windowSeat.sheetConfig.v2"
 # Monday 16 November 2026, 11:32 PM UTC: 8:32 AM in Tokyo, 12:32 AM in Paris (asleep), 3:32 PM in Los Angeles.
 CLOCK = "2026-11-16T23:32:00Z"
-TV_BUILD = "2026-12-12.44"
+TV_BUILD = "2026-12-17.46"
 fails, logs = [], []
 
 
@@ -89,7 +89,7 @@ def menu_structure(pg, tag, casting):
     check(f"{tag}: no separate play button in a row", pg.locator("#panel-cams .cam-play, #panel-cams .cam-play-dot").count() == 0)
     check(f"{tag}: search in the bottom dock", pg.evaluate(IN_DOCK, "#cams-search"))
     check(f"{tag}: Settings in the bottom dock", pg.evaluate(IN_DOCK, '#panel-cams [data-action="open-settings"]'))
-    for sel in ("#cams-search", '#panel-cams [data-action="open-settings"]', "#panel-cams .cam-row:not([hidden]) [data-action=toggle-cam]", "#panel-cams .cam-row:not([hidden]) [data-action=watch]", "#cams-jump") + (("#cams-hidden-btn",) if casting else ()):
+    for sel in ("#cams-search", '#panel-cams [data-action="open-settings"]', "#panel-cams .cam-region:not(.is-collapsed) .cam-row:not([hidden]) [data-action=toggle-cam]", "#panel-cams .cam-region:not(.is-collapsed) .cam-row:not([hidden]) [data-action=watch]", "#cams-jump") + (("#cams-hidden-btn",) if casting else ()):
         b = pg.evaluate(BOX, sel)
         check(f"{tag}: {sel} is 48dp or more tall ({b and b['h']})", b is not None and b["h"] >= 47.5)
 
