@@ -1,4 +1,4 @@
-"""Modes framework + Train ride (build 2026-12-12.44). Docs: docs/modes.md.
+"""Modes framework + Train ride (build 2026-12-17.50). Docs: docs/modes.md.
 Library tab fixture (tests/fixture_library.csv) served through the gviz route, fake YouTube, mock Cast sender.
 1 Train on the receiver: muted, random start inside [60s, duration-600s], music playing.  2 A finished video is followed by a
 different one.  3 Mode switch from the phone remote reaches the receiver without a reload (video and music).  4 A reload
