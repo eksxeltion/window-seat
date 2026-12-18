@@ -13,6 +13,8 @@ This build lets people pick `live` and `train` (`ENABLED_VIDEO` in `js/modes.js`
 
 Header: `kind, mode, youtube_id, name, country, city, duration_min, in_rotation, embeddable, channel, channel_url, notes`.
 `in_rotation` counts only when it says `TRUE`. `embeddable` defaults to true; `FALSE` keeps a row out. Bad ids, unknown kind or mode, and duplicates are skipped.
+
+Optional `decision` column (Library and Mixes tabs, BL-35): `prioritize` (any case, trimmed) gives the row weight 2 in random picks (normal rows weight 1), on the phone and the TV, via `weightedOther` in js/modes.js. Blank, missing or other values are normal. A pick never repeats the item just shown or played while 2 or more are eligible. Live cams (Cams tab) are not weighted.
 `chill-rap` rows in the Library are optional extras and are not used: that mode keeps using the Mixes tab.
 The tab is optional. Missing, failed, header-less (a missing tab can answer with another sheet), or without in-rotation rows: the app behaves exactly as before, live and chill rap only, and the picker is hidden.
 
