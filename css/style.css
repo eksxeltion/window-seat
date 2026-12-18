@@ -702,8 +702,23 @@ body:not(.lp-on) #tuning { display: none; }
 .cams-bulk { min-width: 3rem; min-height: 3rem; padding: 0 var(--space-12); border: 0; border-radius: var(--radius-sm); background: transparent; color: var(--color-accent); font: inherit; font-size: 0.9375rem; font-weight: 600; cursor: pointer; }
 .cams-bulk:disabled { color: var(--color-ink-tertiary); cursor: default; }
 .cams-bulk:focus-visible { outline: 3px solid var(--color-focus); outline-offset: -3px; }
-.cam-region[hidden], .cam-row[hidden], .cams-empty[hidden], .snackbar[hidden], .cams-unavail[hidden], .cams-hidden-row[hidden], .cam-region-title[hidden] { display: none; }
-.cam-region-title { margin: var(--space-16) 0 var(--space-4); padding: 0 var(--space-16); font-size: 0.9375rem; line-height: 1.25rem; font-weight: 600; color: var(--color-ink); }
+.cam-region[hidden], .cam-row[hidden], .cams-empty[hidden], .snackbar[hidden], .cams-unavail[hidden], .cams-hidden-row[hidden], .cam-region-title[hidden], .cam-region-head[hidden], .cam-rows[hidden] { display: none; }
+/* BL-35: a region heading is a quiet line: a tri-state checkbox (aligned with the row checks) and the name, which opens
+   or closes the list. The count and chevron sit to the right. */
+.cam-region-head { display: flex; align-items: stretch; margin: var(--space-8) 0 0; font: inherit; }
+.cam-region-check { appearance: none; -webkit-appearance: none; flex: none; position: relative; width: 3rem; min-height: 3rem; margin: 0; padding: 0; border: 0; border-radius: var(--radius-sm); background: transparent; cursor: pointer; }
+.cam-region-check::before { content: ""; position: absolute; left: 50%; top: 50%; width: 1.25rem; height: 1.25rem; box-sizing: border-box; transform: translate(-50%, -50%); border: 2px solid var(--color-ink-tertiary); border-radius: 0.3125rem; background: var(--color-surface); transition: background 150ms ease-out, border-color 150ms ease-out; }
+.cam-region-check:checked::before, .cam-region-check:indeterminate::before { border-color: var(--color-accent); background: var(--color-accent); }
+.cam-region-check:checked::after { content: ""; position: absolute; left: calc(50% - 0.15625rem); top: calc(50% - 0.4375rem); width: 0.3125rem; height: 0.625rem; border: solid var(--color-primary-ink); border-width: 0 2px 2px 0; transform: rotate(45deg); }
+.cam-region-check:indeterminate::after { content: ""; position: absolute; left: calc(50% - 0.3125rem); top: calc(50% - 1px); width: 0.625rem; height: 2px; background: var(--color-primary-ink); }
+.cam-region-check:disabled { cursor: default; opacity: 0.45; }
+.cam-region-toggle { flex: 1; min-width: 0; display: flex; align-items: center; gap: var(--space-8); min-height: 3rem; padding: 0 var(--space-12) 0 var(--space-4); border: 0; border-radius: var(--radius-sm); background: transparent; color: var(--color-ink); font: inherit; text-align: left; cursor: pointer; }
+.cam-region-check:focus-visible, .cam-region-toggle:focus-visible { outline: 3px solid var(--color-focus); outline-offset: -3px; }
+.cam-region-title { flex: 1; min-width: 0; font-size: 0.9375rem; line-height: 1.25rem; font-weight: 600; color: var(--color-ink); }
+.cam-region-count { font-size: 0.8125rem; line-height: 1.125rem; font-weight: 500; color: var(--color-ink-secondary); font-variant-numeric: tabular-nums; }
+.cam-region-chevron { flex: none; width: 1.25rem; height: 1.25rem; color: var(--color-ink-secondary); transition: transform 200ms ease-out; }
+.cam-region.is-collapsed .cam-region-chevron { transform: rotate(-90deg); }
+@media (prefers-reduced-motion: reduce) { .cam-region-chevron { transition: none; } }
 .cam-rows { list-style: none; margin: 0; padding: 0; }
 .cams-empty { margin: var(--space-24) 0; text-align: center; font-size: 0.875rem; line-height: 1.25rem; color: var(--color-ink-secondary); overflow-wrap: anywhere; }
 

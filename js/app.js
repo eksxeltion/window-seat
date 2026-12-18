@@ -1532,7 +1532,7 @@ function renderVideos() {
 
 // Session-only view state (reset each time the sheet opens). inRotation is a snapshot of the checked ids taken when the
 // In rotation filter is turned on, so unchecking a row does not make it vanish under the finger.
-const camsUI = { query: "", region: "", type: "", inRotation: null, showUnavail: false, settingsOpen: false, settingsFrom: null, menu: null, rows: new Map(), groups: [], undo: null, undoTimer: 0, undoFrom: null };
+const camsUI = { query: "", region: "", type: "", inRotation: null, showUnavail: false, settingsOpen: false, settingsFrom: null, menu: null, rows: new Map(), groups: [], collapsed: new Set(), undo: null, undoTimer: 0, undoFrom: null };
 
 /** Cams that cannot play right now: the TV's failed cams while casting, else this phone's. */
 function failedIds() {
@@ -1654,10 +1654,21 @@ function renderCamsPanel(now = new Date()) {
     setText($(".cam-clock", row), camLocalTime(cam, now));
     $(".sleep-mark", row).hidden = !asleepNow || !!reason;
   }
-  // Region headings: only regions with rows to show; with a Region filter the chip already says which.
+  // Region headings: only regions with rows to show; with a Region filter the chip already says which (and the one
+  // region stays open). Each heading opens or closes its list and has a tri-state checkbox for its shown cams.
   for (const g of camsUI.groups) {
     g.section.hidden = !g.visible;
-    g.title.hidden = !!camsUI.region;
+    g.head.hidden = !!camsUI.region;
+    const open = !!camsUI.region || !camsUI.collapsed.has(g.name);
+    g.section.classList.toggle("is-collapsed", !open);
+    g.toggle.setAttribute("aria-expanded", String(open));
+    g.list.hidden = !open;
+    const ids = regionCamIds(g.name);
+    const on = ids.filter(isEnabled).length;
+    g.box.checked = ids.length > 0 && on === ids.length;
+    g.box.indeterminate = on > 0 && on < ids.length;
+    g.box.disabled = !ids.length;
+    setText(g.count, String(g.visible));
   }
   const matching = filtersActive();
   setText($("#cams-shown"), matching ? plural(shown, "cam matches", "cams match") : plural(shown, "cam", "cams"));
@@ -1935,6 +1946,7 @@ function closeFilterMenu(restoreFocus = true) {
 function pickFilter(kind, value) {
   if (kind === "region") camsUI.region = value;
   else camsUI.type = value;
+  if (value) camsUI.collapsed.clear();
   closeFilterMenu(true);
   renderCamsPanel();
   $(".panel-body", el.panels.cams).scrollTop = 0;
@@ -1942,12 +1954,16 @@ function pickFilter(kind, value) {
 
 function toggleInRotationFilter() {
   camsUI.inRotation = camsUI.inRotation ? null : new Set(checkedCams().map((c) => c.id));
+  if (camsUI.inRotation) camsUI.collapsed.clear();
   renderCamsPanel();
   $(".panel-body", el.panels.cams).scrollTop = 0;
 }
 
 function setCamsQuery(text) {
+  const was = camsUI.query;
   camsUI.query = String(text || "").trim().toLowerCase();
+  // Any new nonempty query reopens every region, so a region closed under the old query cannot hide new matches.
+  if (camsUI.query && camsUI.query !== was) camsUI.collapsed.clear();
   renderCamsPanel();
 }
 
@@ -1983,6 +1999,11 @@ function jumpToCurrent() {
   if (row.hidden || (row.classList.contains("is-unavailable") && !camsUI.showUnavail)) {
     resetCamsView();
     camsUI.showUnavail = row.classList.contains("is-unavailable");
+    renderCamsPanel();
+  }
+  const region = regionOf(camById(showingCamId()));
+  if (camsUI.collapsed.has(region)) {
+    camsUI.collapsed.delete(region);
     renderCamsPanel();
   }
   const behavior = reducedMotion.matches || state.lite ? "auto" : "smooth";
@@ -2026,20 +2047,76 @@ function undoBulk() {
 
 const capital = (t) => (t ? t[0].toUpperCase() + t.slice(1) : "");
 
+/* BL-35: collapsible regions. The region of the cam on screen opens, the rest start closed (the first region with cams
+   with a usable main-list row when nothing is playing). A filter that narrows the list opens every region so no match hides behind a heading. */
+function resetCollapsed() {
+  const cam = camById(showingCamId());
+  // Same availability test as renderCamsPanel: unavailable and phone-only (casting) cams sit in the separate list.
+  const casting = isCasting();
+  const failed = failedIds();
+  const have = REGIONS.filter((r) => CAMS.some((c) => regionOf(c) === r && !unavailableReason(c, casting, failed)));
+  const open = cam && have.includes(regionOf(cam)) ? regionOf(cam) : have[0] || REGIONS[0];
+  camsUI.collapsed = new Set(REGIONS.filter((r) => r !== open));
+}
+
+function toggleRegion(name) {
+  if (camsUI.collapsed.has(name)) camsUI.collapsed.delete(name);
+  else camsUI.collapsed.add(name);
+  renderCamsPanel();
+}
+
+/** The cams a region's checkbox acts on: its rows in the main list that pass the filters, open or closed. */
+function regionCamIds(name) {
+  const g = camsUI.groups.find((x) => x.name === name);
+  if (!g) return [];
+  return [...g.list.children].filter((r) => !r.hidden).map((r) => r.dataset.id);
+}
+
+/** The region checkbox: every cam in the region into rotation, or (when all already are) every one out. */
+function toggleRegionChecks(name) {
+  const ids = regionCamIds(name);
+  if (!ids.length) return renderCamsPanel();
+  const on = !ids.every(isEnabled);
+  setManyEnabled(ids.filter((id) => isEnabled(id) !== on), on, "shortcut", on ? "region_all" : "region_none");
+}
+
 function buildCamsPanel() {
   camsUI.rows = new Map();
   camsUI.groups = REGIONS.map((name) => {
     const section = document.createElement("section");
     section.className = "cam-region";
     section.dataset.region = name;
-    const title = document.createElement("h3");
+    const slug = name.toLowerCase().replace(/\s+/g, "-");
+    const head = document.createElement("h3");
+    head.className = "cam-region-head";
+    // The checkbox and the open/close control are siblings, so a tap on one never reaches the other.
+    const box = document.createElement("input");
+    box.type = "checkbox";
+    box.className = "cam-region-check";
+    box.dataset.action = "region-check";
+    box.dataset.region = name;
+    box.setAttribute("aria-label", `${name}, in rotation`);
+    const toggle = document.createElement("button");
+    toggle.type = "button";
+    toggle.className = "cam-region-toggle";
+    toggle.dataset.action = "region-toggle";
+    toggle.dataset.region = name;
+    toggle.setAttribute("aria-controls", `cam-rows-${slug}`);
+    toggle.setAttribute("aria-expanded", "true");
+    const title = document.createElement("span");
     title.className = "cam-region-title";
     title.textContent = name;
+    const count = document.createElement("span");
+    count.className = "cam-region-count";
+    toggle.append(title, count);
+    toggle.insertAdjacentHTML("beforeend", '<svg class="icon cam-region-chevron" aria-hidden="true"><use href="#i-chevron-down"></use></svg>');
+    head.append(box, toggle);
     const list = document.createElement("ul");
     list.className = "cam-rows";
+    list.id = `cam-rows-${slug}`;
     list.setAttribute("aria-label", name);
-    section.append(title, list);
-    return { name, section, title, list, visible: 0 };
+    section.append(head, list);
+    return { name, section, head, box, toggle, title, count, list, visible: 0 };
   });
   $("#cams-unavail-list").textContent = "";
   CAMS.forEach((cam, i) => {
@@ -2407,7 +2484,10 @@ function openPanel(name, opener) {
   const panel = el.panels[name];
   if (!panel) return;
   // Each time the Cams sheet opens: no search, no filters, unavailable cams hidden. Now playing is pinned on top.
-  if (name === "cams") resetCamsView();
+  if (name === "cams") {
+    resetCamsView();
+    resetCollapsed();
+  }
   if (name === "music") musicTab = null;
   panelOpener = opener || null;
   state.openPanel = name;
@@ -3219,6 +3299,10 @@ function handleAction(action, btn) {
         return toast(reason === "Phone only" ? "Phone only. This cam does not play on the TV." : "Unavailable right now. It sits out until it works again.");
       }
       return setEnabled(id, !isEnabled(id));
+    case "region-toggle":
+      return toggleRegion(btn.dataset.region);
+    case "region-check":
+      return toggleRegionChecks(btn.dataset.region);
     case "watch":
       // The rest of the row plays the cam now (on the TV while casting) and never changes the checkbox or pins.
       // The drawer stays open. A Phone only cam while casting changes nothing on the TV, so no "Opening".
