@@ -297,7 +297,15 @@ function reply(senderId) {
   }
 }
 
+// While a phone command is handled, broadcasts made on the way (playMix, a cam load) are held and sent once at its end,
+// so the phone hears the whole result in one state (BL-35: the new window and tvPicker: false together).
+let holdBroadcast = false;
+let heldBroadcast = false;
 function broadcast() {
+  if (holdBroadcast) {
+    heldBroadcast = true;
+    return;
+  }
   reply(undefined);
 }
 
@@ -1787,6 +1795,21 @@ const CONFIGURES = new Set(["next", "prev", "pin", "mix", "nextMix", "prevMix", 
 const RESTARTS_PAUSE_TIMER = new Set(["next", "prev", "pin", "mix", "nextMix", "prevMix", "volume", "mute", "cam", "cams", "interval", "shuffle", "keepPaused"]);
 
 function handle(raw, senderId) {
+  if (holdBroadcast) return handleCommand(raw, senderId);
+  holdBroadcast = true;
+  heldBroadcast = false;
+  try {
+    handleCommand(raw, senderId);
+  } finally {
+    holdBroadcast = false;
+    if (heldBroadcast) {
+      heldBroadcast = false;
+      broadcast();
+    }
+  }
+}
+
+function handleCommand(raw, senderId) {
   const cmd = parseCommand(raw);
   if (!cmd) return;
   if (cmd.type === "telemetry") {
@@ -1801,8 +1824,11 @@ function handle(raw, senderId) {
   // so a phone reconnecting during the warning still sees it). Commands that resume cancel it instead.
   const ignoredWebOnly = cmd.type === "cam" && !!camById(cmd.id) && !castableById(cmd.id); // ignored below: no timer restart
   if (s.paused && !ignoredWebOnly && (RESTARTS_PAUSE_TIMER.has(cmd.type) && (!quiet || cmd.type === "cams"))) startPauseTimer(cmd.type);
-  // BL-35: a pick on the phone during the countdown wins at once (setup messages sent on connect never do).
-  if (picker.open && (cmd.type === "stop" || (!quiet && PICKER_OVERRIDES.has(cmd.type)))) closePicker(cmd.type === "stop" ? "stop" : "phone");
+  // BL-35: Stop ends the picker at once. A pick on the phone during the countdown closes it once applied (below), so the
+  // phone hears the new window and the closed picker in one broadcast. Setup messages sent on connect never close it.
+  if (picker.open && cmd.type === "stop") closePicker("stop");
+  const pickerPick = picker.open && !quiet && PICKER_OVERRIDES.has(cmd.type);
+  let ignored = false; // a cam or mix the TV does not know or cannot cast: nothing applied
   switch (cmd.type) {
     case "next":
     case "prev": {
@@ -1838,7 +1864,10 @@ function handle(raw, senderId) {
       break;
     }
     case "mix":
-      if (!mixById(cmd.id)) break;
+      if (!mixById(cmd.id)) {
+        ignored = true;
+        break;
+      }
       if (s.paused) setPaused(false, { music: false }); // choosing a mix plays the feed again
       mixChoice = !quiet; // the connect-time sync is not a choice
       playMix(cmd.id);
@@ -1891,19 +1920,21 @@ function handle(raw, senderId) {
       break;
     }
     case "cam":
-      if (camById(cmd.id) && !!recRow(cmd.id) !== recActive()) break; // a live cam in a recorded mode, or the reverse: ignored
-      if (camById(cmd.id) && !castableById(cmd.id)) {
+      if (!camById(cmd.id) || !!recRow(cmd.id) !== recActive()) {
+        ignored = true; // unknown, or a live cam in a recorded mode (or the reverse): ignored
+        break;
+      }
+      if (!castableById(cmd.id)) {
         // Web-only: the TV cannot play it (the phone shows it as Phone only and should not send it). Quietly ignored.
         note("castSkip", { camId: cmd.id, why: "web-only", reason: "phone" });
         castEvent("cam cast-no: ignored");
+        ignored = true;
         break;
       }
-      if (camById(cmd.id)) {
-        s.failed.delete(cmd.id);
-        if (cmd.id !== s.camId || pending) beginLoad(cmd.id, "cam");
-        if (quiet && pending && pending.camId === cmd.id) shownReason = "start"; // the phone's cam on connect, not a pick
-        if (!quiet) flash(camById(cmd.id).title);
-      }
+      s.failed.delete(cmd.id);
+      if (cmd.id !== s.camId || pending) beginLoad(cmd.id, "cam");
+      if (quiet && pending && pending.camId === cmd.id) shownReason = "start"; // the phone's cam on connect, not a pick
+      if (!quiet) flash(camById(cmd.id).title);
       break;
     case "settings":
       // BL-31 / BL-32: the phone's Rotation settings. Each field is optional and checked, so an older or newer phone is safe.
@@ -1949,10 +1980,11 @@ function handle(raw, senderId) {
     default:
       return;
   }
-  if (CONFIGURES.has(cmd.type) && !(cmd.type === "mix" && !mixById(cmd.id)) && !(cmd.type === "cam" && !castableById(cmd.id))) {
+  if (CONFIGURES.has(cmd.type) && !ignored) {
     configured = true;
     if (!quiet) setUpByTap = true;
   }
+  if (pickerPick && !ignored) closePicker("phone", false); // the broadcast below carries tvPicker: false
   broadcast();
 }
 
@@ -2030,7 +2062,7 @@ function openPicker() {
   castEvent("picker open");
 }
 
-function closePicker(reason) {
+function closePicker(reason, announce = true) {
   if (!picker.open) return;
   picker.open = false;
   picker.closedBy = reason;
@@ -2045,7 +2077,7 @@ function closePicker(reason) {
   }, 700);
   note("picker", { open: false, reason, video: s.videoMode, music: s.musicMode });
   castEvent(`picker ${reason}`);
-  broadcast(); // the phone hears the picker is gone (the timeout has no command of its own)
+  if (announce) broadcast(); // the phone hears the picker is gone (the timeout has no command of its own)
 }
 
 /* ---------------------------------------------------------------- keep alive (Cast) */

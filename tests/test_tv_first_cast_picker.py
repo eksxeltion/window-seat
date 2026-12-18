@@ -8,6 +8,13 @@ d) Joining a TV that is already set up: nothing is pushed, and a set-up TV never
 e) A fresh TV that answers after the probe timeout: the silent setup goes first and the held-back modes (pickOnTv)
    follow; the TV still shows its picker. A TV another phone set up (its modes seen) still skips it.
 f) The already-highlighted window tapped on the phone during the countdown: a normal modes command, the picker goes.
+g) Kent's review of PR #71: a pick during the countdown reaches the phone as ONE state broadcast carrying the new window
+   and tvPicker: false (no stale one with the old window first); an unknown cam or mix, a live cam in a recorded window
+   and a cam the TV cannot cast are ignored and keep the picker; Stop still closes it at once.
+h) Kent's review of PR #71: a phone that disconnects while the picker is up forgets tvPicker, so an older receiver that
+   never sends it cannot leave a tap on the active window resending modes.
+i) The picker shows only on a cast with nothing picked on the phone first: opening a drawer without choosing still
+   counts as nothing picked; a window or a mix picked first never shows it on the TV.
 Phone and TV are separate pages (mock Cast sender, receiver.html?debug=1): what the phone sent is replayed into the TV.
 Fake YouTube, tests/fixture_library.csv. Screenshots go to $WS_SHOTS_DIR when set.
 Usage: test_tv_first_cast_picker.py BASE_URL"""
@@ -281,6 +288,115 @@ with sync_playwright() as p:
     pf.click('#remote-modes [data-value="train"]')
     pf.wait_for_timeout(200)
     check("f: with no picker up the same tap sends nothing", not [d for d in raw_sent(pf)[n:] if json.loads(d)["type"] == "modes"])
+
+    # ---------------------------------------------------------------- g) one broadcast per pick, ignored picks keep the picker
+    MOCK_CTX = """()=>{window.__ctx={sent:[],stops:0,sendCustomMessage(ns,id,data){this.sent.push(JSON.parse(data));},stop(){this.stops++;}};
+      __receiver.useContext(window.__ctx);}"""
+    # Sends one command and returns the state broadcasts handle() made for it (synchronously, before any load settles).
+    SEND_COUNT = "(m)=>{const n=__ctx.sent.length; __receiver.send(m); return __ctx.sent.slice(n).filter(x=>x.type==='state');}"
+
+    rg = receiver()
+    rg.evaluate(MOCK_CTX)
+    replay(rg, first)
+    check("g: the picker is up over train", picker(rg)["open"] and rg.evaluate("()=>__receiver.state.videoMode") == "train")
+    out = rg.evaluate(SEND_COUNT, json.dumps({"type": "modes", "video": "fireplace", "music": "holiday"}))
+    check("g: a window pick during the countdown broadcasts exactly once", len(out) == 1, str([(x.get("videoMode"), x.get("tvPicker")) for x in out]))
+    check("g: that broadcast has the new window and tvPicker false", out and out[0]["videoMode"] == "fireplace" and out[0]["tvPicker"] is False, str(out[:1]))
+    check("g: no stale broadcast with the old window and tvPicker false", not [x for x in out if x.get("videoMode") == "train" and x.get("tvPicker") is False])
+    check("g: the picker was closed by the phone", picker(rg)["closedBy"] == "phone")
+    n_pick = rg.evaluate("()=>__ctx.sent.length")
+    rg.wait_for_timeout(1500)
+    late = [x for x in rg.evaluate("(n)=>__ctx.sent.slice(n)", n_pick) if x.get("type") == "state"]
+    check("g: no state after the pick ever reports the old window", all(x["videoMode"] == "fireplace" for x in late), str([x["videoMode"] for x in late]))
+
+    # a cam or mix pick: the same single broadcast with the change applied
+    rg2 = receiver()
+    rg2.evaluate(MOCK_CTX)
+    replay(rg2, first)
+    rg2.wait_for_timeout(600)
+    mid = rg2.evaluate("()=>__receiver.state.mixId")
+    lofi = "LofiBbbbb02" if mid != "LofiBbbbb02" else "LofiAaaaa01"
+    out = rg2.evaluate(SEND_COUNT, json.dumps({"type": "mix", "id": lofi}))
+    check("g: a mix pick broadcasts once with the mix and tvPicker false", len(out) == 1 and out[0]["mixId"] == lofi and out[0]["tvPicker"] is False, str([(x.get("mixId"), x.get("tvPicker")) for x in out]))
+
+    # ignored commands keep the picker (no broadcast claims it closed)
+    ri = receiver()
+    ri.evaluate(MOCK_CTX)
+    replay(ri, first)
+    live_cam = ri.evaluate("async()=>(await import('/js/data.js')).CAMS[0].id")
+    for label, msg in (("an unknown cam id", {"type": "cam", "id": "NoSuchCam01"}),
+                       ("an unknown mix id", {"type": "mix", "id": "NoSuchMix01"}),
+                       ("a live cam in the train window", {"type": "cam", "id": live_cam})):
+        out = ri.evaluate(SEND_COUNT, json.dumps(msg))
+        pk = picker(ri)
+        check(f"g: {label} keeps the picker open", pk["open"] and pk["closedBy"] == "" and all(x["tvPicker"] is True for x in out), str((pk, [x.get("tvPicker") for x in out])))
+    check("g: the window is unchanged after ignored picks", ri.evaluate("()=>__receiver.state.videoMode") == "train")
+    check("g: ignored picks do not count as a set-up tap", ri.evaluate("()=>__receiverDebug.picker.open"))
+    # a cam the TV cannot cast (castable false) over the Live window
+    rw = receiver()
+    rw.evaluate(MOCK_CTX)
+    no_cast = rw.evaluate("async()=>{const c=(await import('/js/data.js')).CAMS.find(c=>c.id!==__receiver.state.camId); c.castable=false; return c.id;}")
+    replay(rw, [json.dumps({"type": "modes", "video": "live", "music": "anime-lofi", "silent": True, "pickOnTv": True})])
+    check("g: the picker is up over live", picker(rw)["open"] and rw.evaluate("()=>__receiver.state.videoMode") == "live")
+    out = rw.evaluate(SEND_COUNT, json.dumps({"type": "cam", "id": no_cast}))
+    pk = picker(rw)
+    check("g: a cam the TV cannot cast keeps the picker open", pk["open"] and pk["closedBy"] == "" and all(x["tvPicker"] is True for x in out), str(pk))
+    check("g: the uncastable cam is not loaded", rw.evaluate("()=>__receiver.state.camId") != no_cast)
+    # a valid pick still closes it afterwards, and Stop closes it at once
+    other = rw.evaluate("async(id)=>(await import('/js/data.js')).CAMS.find(c=>c.id!==id && c.castable!==false && c.id!==__receiver.state.camId).id", no_cast)
+    out = rw.evaluate(SEND_COUNT, json.dumps({"type": "cam", "id": other}))
+    check("g: a castable cam pick then closes it in one broadcast", picker(rw)["closedBy"] == "phone" and len(out) == 1 and out[0]["tvPicker"] is False, str([x.get("tvPicker") for x in out]))
+    ri.evaluate(SEND_COUNT, json.dumps({"type": "stop"}))
+    pk = picker(ri)
+    check("g: Stop still closes the picker at once", pk["open"] is False and pk["closedBy"] == "stop", str(pk))
+    check("g: Stop announces the closed picker", any(x.get("type") == "state" and x.get("tvPicker") is False for x in ri.evaluate("()=>__ctx.sent")))
+    # the countdown still announces its own end
+    rt = receiver()
+    rt.evaluate(MOCK_CTX)
+    replay(rt, first)
+    rt.evaluate("()=>{__ctx.sent.length=0;}")
+    wait_until(rt, "()=>!__receiverDebug.picker.open", 6500)
+    st_t = [x for x in rt.evaluate("()=>__ctx.sent") if x.get("type") == "state"]
+    check("g: the countdown end broadcasts tvPicker false", picker(rt)["closedBy"] == "timeout" and any(x["tvPicker"] is False for x in st_t), str([x.get("tvPicker") for x in st_t]))
+
+    # ---------------------------------------------------------------- h) a disconnect forgets tvPicker
+    REMOTE = "async()=>(await import('/js/cast.js')).remoteState().tvPicker"
+    ph2 = phone()
+    cast(ph2)
+    ph2.evaluate("()=>__mockCast.reply({type:'state',configured:true,build:'2026-12-17.47',videoMode:'train',musicMode:'anime-lofi',camId:'TrainAaaa01',mixId:null,volume:60,interval:60,tvPicker:true})")
+    ph2.wait_for_timeout(300)
+    check("h: the phone hears the picker is up", ph2.evaluate(REMOTE) is True)
+    ph2.evaluate("()=>cast.framework.CastContext.getInstance().endCurrentSession()")
+    ph2.wait_for_timeout(400)
+    check("h: a disconnect while the picker is up resets tvPicker", ph2.evaluate(REMOTE) is False)
+    # an older receiver that never sends tvPicker
+    ph2.evaluate("()=>__mockCast.start()")
+    ph2.wait_for_timeout(300)
+    ph2.evaluate("()=>__mockCast.reply({type:'state',configured:true,build:'2026-12-10.40',videoMode:'train',musicMode:'anime-lofi',camId:'TrainAaaa01',mixId:null,volume:60,interval:60})")
+    ph2.wait_for_selector("#remote:not([hidden])")
+    ph2.wait_for_timeout(400)
+    check("h: reconnecting to a receiver that omits tvPicker keeps it false", ph2.evaluate(REMOTE) is False)
+    n = len(raw_sent(ph2))
+    ph2.click('#remote-modes [data-value="train"]')
+    ph2.wait_for_timeout(200)
+    check("h: tapping the active window then sends no modes", not [d for d in raw_sent(ph2)[n:] if json.loads(d)["type"] == "modes"])
+
+    # ---------------------------------------------------------------- i) the picker shows only with nothing picked on the phone
+    pi = phone()
+    pi.click('#modes-home [data-action="open-music"]')
+    pi.wait_for_timeout(200)
+    pi.keyboard.press("Escape")  # looked, chose nothing
+    cast(pi)
+    mi = sent(pi, "modes")
+    check("i: a drawer opened without a choice still asks the TV", mi and mi[0].get("pickOnTv") is True, str(mi))
+    ri2 = receiver()
+    replay(ri2, raw_sent(pi))
+    check("i: and the TV shows its picker", picker(ri2)["open"])
+    rmx = receiver()
+    replay(rmx, raw_sent(pm))  # the phone that picked a mix before casting (b)
+    rmx.wait_for_timeout(300)
+    check("i: a mix picked first never shows the TV picker", picker(rmx)["used"] is False and not rmx.is_visible("#tv-picker"))
+    check("i: a window picked first never shows the TV picker", picker(rb)["used"] is False)
 
     check("no page errors", not errs, "; ".join(errs[:3]))
     b.close()

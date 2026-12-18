@@ -578,7 +578,7 @@ function leaveRemote() {
   pauseEndTimer = 0;
   stopRequested = false;
   pauseEndAt = 0;
-  remote = { ...remote, pauseWarning: false, failedCams: [] };
+  remote = { ...remote, pauseWarning: false, failedCams: [], tvPicker: false };
   session = null;
   remoteOn = false;
   tvModes = { videoMode: null, musicMode: null };
