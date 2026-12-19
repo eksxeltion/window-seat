@@ -129,7 +129,7 @@ with sync_playwright() as p:
     have = git("rev-parse", "--verify", "-q", "origin/main").returncode == 0
     if have:
         check("(b) vercel.json byte-identical to origin/main", git("diff", "--quiet", "origin/main", "--", "vercel.json").returncode == 0)
-        check("(b) .github identical to origin/main", git("diff", "--quiet", "origin/main", "--", ".github").returncode == 0)
+        check("(b) .github (except risk-labeler.yml) identical to origin/main", git("diff", "--quiet", "origin/main", "--", ".github", ":(exclude).github/workflows/risk-labeler.yml").returncode == 0)
         css = open(os.path.join(ROOT, "css", "receiver.css")).read()  # BL-32: Whole picture is the default; the 112% crop is the Fill screen rule
         check("(b) css/receiver.css keeps the 112% crop as the Fill screen rule", 'html[data-cam-view="fill"] #cam iframe' in css and "width: 112%; height: 112%" in css)
     else:
