@@ -944,6 +944,7 @@ function createMusicPlayer() {
   if (origin) vars.origin = origin;
   clearTimeout(musicReadyTimer);
   musicReadyTimer = setTimeout(onMusicReadyTimeout, MUSIC_READY_MS);
+  const createdWith = state.mixId; // the video the iframe opens with
   musicPlayer = new window.YT.Player("music-player", {
     host: YT_HOST,
     width: "200", // YouTube requires at least 200x200; CSS keeps it hidden behind the cam layer
@@ -961,6 +962,9 @@ function createMusicPlayer() {
           frame.setAttribute("title", "Music player");
         }
         quietly(() => musicPlayer.setPlaybackQuality("tiny"));
+        // The mix may have changed before the player was ready (the Library arriving, a window change), when no cue
+        // could reach it: cue the current one, or Start would play the video the iframe was created with.
+        if (state.mixId && state.mixId !== createdWith) quietly(() => musicPlayer.cueVideoById({ videoId: state.mixId, startSeconds: 0 }));
         applyVolume();
         if (state.started) startMusic();
       },
