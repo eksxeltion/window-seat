@@ -521,8 +521,9 @@ with sync_playwright() as p:
     cuts = page_at + [len(events)]
     per_page_ok = True
     for lo, hi in zip(cuts, cuts[1:]):
-        ids = [e["props"]["cam_id"] for e in events[lo:hi] if e["name"] == "music_rebuild" and e["props"]["reason"] in ("cam_playing", "start")]
-        if not all(x != y for x, y in zip(ids, ids[1:])):
+        # Keep fallback rebuilds (a different cam load) in the sequence, but drop retry (same cam load) so A:start -> A:retry -> A:cam_playing still fails.
+        rb = [(e["props"]["cam_id"], e["props"]["reason"]) for e in events[lo:hi] if e["name"] == "music_rebuild" and e["props"]["reason"] != "retry"]
+        if any(a[0] == b[0] and a[1] in ("cam_playing", "start") and b[1] in ("cam_playing", "start") for a, b in zip(rb, rb[1:])):
             per_page_ok = False
     check("9: never two cam_playing/start rebuilds in a row for one cam load", per_page_ok, [(e["cam_id"][:4], e["reason"], e["cam_ms"], e["gap_ms"]) for e in rebuilds])
     started = evs("mix_started")
