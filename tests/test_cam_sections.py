@@ -1,4 +1,5 @@
-"""Cams sheet region sections (Rams v1): one flat list under four region headings in list order, nothing to open or close,
+"""Cams sheet region sections (Rams v1): one flat list under four region headings in list order, each heading opens or closes
+its region (BL-35: only the playing cam's region starts open),
 search, All and None on the cams shown with Undo, and the rows working under a heading (local player and casting remote).
 No live sheet: gviz is aborted, so the built-in list (or a saved copy) is used.
 Usage: test_cam_sections.py BASE_URL   (the site root, for example http://localhost:8000/)"""
@@ -75,6 +76,13 @@ def region_of(pg, cid):
     return pg.evaluate("(id)=>document.querySelector(`#panel-cams .cam-row[data-id=\"${id}\"]`).closest('.cam-region')?.dataset.region || ''", cid)
 
 
+def show_row(pg, cid):
+    """Open the region heading that holds a cam (BL-35: only the playing cam's region starts open)."""
+    sec = f'#cams-list .cam-region:has(.cam-row[data-id="{cid}"])'
+    if pg.get_attribute(f"{sec} [data-action=region-toggle]", "aria-expanded") == "false":
+        pg.click(f"{sec} [data-action=region-toggle]")
+
+
 def visible_rows(pg):
     return pg.evaluate("()=>[...document.querySelectorAll('#cams-list .cam-row')].filter(r=>!r.hidden && r.offsetParent!==null).map(r=>r.dataset.id)")
 
@@ -86,6 +94,7 @@ def in_view(pg, selector):
 
 def play_cam(pg, cid, remote=False):
     """Play a cam with a tap on its row and wait until it is the one showing."""
+    show_row(pg, cid)
     pg.click(f"{row(cid)} [data-action=watch]")
     if remote:
         pg.wait_for_timeout(150)
@@ -133,10 +142,11 @@ with sync_playwright() as p:
     for r in have:
         ids = pg.evaluate("(r)=>[...document.querySelectorAll(`#cams-list .cam-region[data-region=\"${r}\"] .cam-row`)].map(x=>x.dataset.id)", r)
         check(f"rows: {r} keeps the list order ({len(ids)})", ids == [c["id"] for c in cams if c["r"] == r])
-    check("no country accordions, no open/close buttons, no saved open state",
-          pg.locator("#cams-list .cam-country, #cams-list .cam-country-head, #cams-list [aria-expanded]").count() == 0
+    check("no country accordions; the only open/close controls are the region headings; no saved open state",
+          pg.locator("#cams-list .cam-country, #cams-list .cam-country-head").count() == 0
+          and pg.locator("#cams-list [aria-expanded]").count() == pg.locator("#cams-list [data-action=region-toggle]").count() == len(regions)
           and pg.evaluate("()=>localStorage.getItem('windowSeat.camsOpen')") is None)
-    look = pg.evaluate("()=>{const t=document.querySelector('#cams-list .cam-region-title'); return [t.tagName, getComputedStyle(t).position]}")
+    look = pg.evaluate("()=>{const t=document.querySelector('#cams-list .cam-region-title').closest('h3'); return [t.tagName, getComputedStyle(t).position]}")
     check(f"headings are typographic h3s, not sticky buttons ({look})", look[0] == "H3" and look[1] != "sticky")
     check("count: the standalone line has no trailing period and reads 'N in rotation'", pg.evaluate("()=>/^\\d+ in rotation(\\. \\d+ asleep\\.)?$/.test(document.querySelector('#cams-count').textContent)"))
     pg.context.close()
@@ -159,6 +169,7 @@ with sync_playwright() as p:
     pg = phone()
     check("local: started", start(pg))
     open_cams(pg)
+    show_row(pg, SHINJUKU)
     before = checked(pg, SHINJUKU)
     pg.click(f"{row(SHINJUKU)} [data-action=toggle-cam]")
     check("local: the rotation checkbox toggles", checked(pg, SHINJUKU) != before and not ws(pg, f"isEnabled('{SHINJUKU}')"))
@@ -185,6 +196,7 @@ with sync_playwright() as p:
     check("remote: the TV's cam is marked Playing and Now playing names it", pg.get_attribute(row(SHINJUKU), "class").find("is-current") >= 0 and pg.text_content("#cams-now-title") == "Shinjuku Station")
     ital = next(c["id"] for c in cams if c["country"] == "Italy")
     pg.evaluate("()=>__mockCast.sent.length=0")
+    show_row(pg, ital)
     pg.click(f"{row(ital)} [data-action=toggle-cam]")
     msgs = [json.loads(m["data"]) for m in pg.evaluate("()=>__mockCast.sent")]
     cm = [m for m in msgs if m.get("type") == "cams"]
@@ -281,6 +293,7 @@ with sync_playwright() as p:
     pg = phone()
     check("rowtap: started", start(pg))
     open_cams(pg)
+    show_row(pg, SHINJUKU)
     tgl = f'{row(SHINJUKU)} [data-action="toggle-cam"]'
     box = lambda sel: pg.locator(sel).bounding_box()
     cb = box(tgl)

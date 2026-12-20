@@ -210,6 +210,12 @@ with sync_playwright() as p:
     rx.close()
 
     # ------------------------------------------------------------ (3) phone remote
+    def show_row(pg, cid):
+        """Open the region heading that holds a cam (only the playing cam's region starts open)."""
+        sec = f'#cams-list .cam-region:has(.cam-row[data-id="{cid}"])'
+        if pg.get_attribute(f"{sec} [data-action=region-toggle]", "aria-expanded") == "false":
+            pg.click(f"{sec} [data-action=region-toggle]")
+
     probe = b.new_page()
     route(probe)
     probe.goto(base + "/receiver.html?debug=1")
@@ -235,6 +241,7 @@ with sync_playwright() as p:
     pg.wait_for_selector("#panel-cams:not([hidden])")
     check("(3) local: no Phone only label, the row is in the main list and plays", pg.is_hidden(f"{row} .phone-mark") and pg.get_attribute(f"{row} [data-action=watch]", "aria-disabled") is None
           and pg.evaluate("(s)=>!!document.querySelector(s).closest('#cams-list')", row) and pg.is_hidden("#cams-hidden-row"))
+    show_row(pg, WEB)
     pg.click(f"{row} [data-action=watch]")
     check("(3) local: the phone plays the web-only cam", wait_until(pg, f"()=>__windowSeat.currentCamId()==='{WEB}' && __yt.cam().state===1", 6000))
     # Casting: the remote hides it as Phone only (behind Show) and never sends it.
@@ -285,6 +292,7 @@ with sync_playwright() as p:
     if not pg.is_visible("#panel-cams"):
         pg.click("#remote [data-action=open-cams]")
         pg.wait_for_selector("#panel-cams:not([hidden])")
+    show_row(pg, cams_all[2])
     pg.click(f'#cams-list .cam-row[data-id="{cams_all[2]}"] [data-action=watch]')
     pg.wait_for_timeout(300)
     msgs = [json.loads(m["data"]) for m in pg.evaluate("()=>__mockCast.sent")]
