@@ -7,11 +7,11 @@
 // loading receiver.html?debug=1 (or ?strip=1) instead. The registered receiver URL stays unchanged.
 import { CAMS, MIXES } from "./data.js";
 import { applyConfig, refreshFromSheet, listInfo, parseWebOnly } from "./config.js";
-import { videoRows, musicMixes, effectiveVideoMode, effectiveMusicMode, startSeconds, randomOther, preferLong, END_GUARD_S } from "./modes.js";
+import { VIDEO_MODES, MUSIC_MODES, videoModeAvailable, videoRows, musicMixes, effectiveVideoMode, effectiveMusicMode, startSeconds, randomOther, preferLong, END_GUARD_S } from "./modes.js";
 import { camLocalTime, placeLine, rotationPool } from "./localtime.js";
 import { initTelemetry, capture, captureError, receiverTelemetryMessage, flushTelemetry, telemetryActive } from "./telemetry.js";
 
-export const BUILD = "2026-12-19.53"; // shown on the TV; bump on every receiver change
+export const BUILD = "2026-12-19.54"; // shown on the TV; bump on every receiver change
 const NAMESPACE = "urn:x-cast:com.windowseat";
 const CAF_URL = "https://www.gstatic.com/cast/sdk/libs/caf_receiver/v3/cast_receiver_framework.js";
 const YT_URL = "https://www.youtube.com/iframe_api";
@@ -118,6 +118,12 @@ function stopWithTelemetry(reason, stop) {
 /* ---------------------------------------------------------------- state and log */
 
 let configured = false; // see CONFIGURES and snapshot()
+// BL-35: picker eligibility. Not `configured`: a phone whose first reply came late sends its silent setup (cams, pin, ...)
+// before its held-back modes, so the TV is configured by that same push. A TV someone set up has had a modes command
+// (every phone sends one on push, join and resume) or a command from a tap (not silent), so either one rules it out.
+let modesSeen = false;
+let setUpByTap = false;
+const picker = { open: false, used: false, endAt: 0, timer: 0, tick: 0, closedBy: "" }; // BL-35 first-cast picker (see openPicker)
 let initAccepted = null; // BL-35: the one timed-out push batch a fresh TV applies, see handle()
 const s = {
   camId: null,
@@ -213,6 +219,7 @@ function snapshot() {
     camView: s.camView,
     videoMode: s.videoMode,
     musicMode: s.musicMode,
+    tvPicker: picker.open, // BL-35: the first-cast picker is on screen (its countdown is running)
     failedCams: Array.from(s.failed),
     // Pause timeout (receiver owned): true from the warning point until resume, Keep paused or another command.
     pauseWarning: pt.phase === "warning",
@@ -292,7 +299,15 @@ function reply(senderId) {
   }
 }
 
+// While a phone command is handled, broadcasts made on the way (playMix, a cam load) are held and sent once at its end,
+// so the phone hears the whole result in one state (BL-35: the new window and tvPicker: false together).
+let holdBroadcast = false;
+let heldBroadcast = false;
 function broadcast() {
+  if (holdBroadcast) {
+    heldBroadcast = true;
+    return;
+  }
   reply(undefined);
 }
 
@@ -1782,6 +1797,21 @@ const CONFIGURES = new Set(["next", "prev", "pin", "mix", "nextMix", "prevMix", 
 const RESTARTS_PAUSE_TIMER = new Set(["next", "prev", "pin", "mix", "nextMix", "prevMix", "volume", "mute", "cam", "cams", "interval", "shuffle", "keepPaused"]);
 
 function handle(raw, senderId) {
+  if (holdBroadcast) return handleCommand(raw, senderId);
+  holdBroadcast = true;
+  heldBroadcast = false;
+  try {
+    handleCommand(raw, senderId);
+  } finally {
+    holdBroadcast = false;
+    if (heldBroadcast) {
+      heldBroadcast = false;
+      broadcast();
+    }
+  }
+}
+
+function handleCommand(raw, senderId) {
   const cmd = parseCommand(raw);
   if (!cmd) return;
   if (cmd.type === "telemetry") {
@@ -1804,6 +1834,11 @@ function handle(raw, senderId) {
   // so a phone reconnecting during the warning still sees it). Commands that resume cancel it instead.
   const ignoredWebOnly = cmd.type === "cam" && !!camById(cmd.id) && !castableById(cmd.id); // ignored below: no timer restart
   if (s.paused && !ignoredWebOnly && (RESTARTS_PAUSE_TIMER.has(cmd.type) && (!quiet || cmd.type === "cams"))) startPauseTimer(cmd.type);
+  // BL-35: Stop ends the picker at once. A pick on the phone during the countdown closes it once applied (below), so the
+  // phone hears the new window and the closed picker in one broadcast. Setup messages sent on connect never close it.
+  if (picker.open && cmd.type === "stop") closePicker("stop");
+  const pickerPick = picker.open && !quiet && PICKER_OVERRIDES.has(cmd.type);
+  let ignored = false; // a cam or mix the TV does not know or cannot cast: nothing applied
   switch (cmd.type) {
     case "next":
     case "prev": {
@@ -1839,7 +1874,10 @@ function handle(raw, senderId) {
       break;
     }
     case "mix":
-      if (!mixById(cmd.id)) break;
+      if (!mixById(cmd.id)) {
+        ignored = true;
+        break;
+      }
       if (s.paused) setPaused(false, { music: false }); // choosing a mix plays the feed again
       mixChoice = !quiet; // the connect-time sync is not a choice
       playMix(cmd.id);
@@ -1892,19 +1930,21 @@ function handle(raw, senderId) {
       break;
     }
     case "cam":
-      if (camById(cmd.id) && !!recRow(cmd.id) !== recActive()) break; // a live cam in a recorded mode, or the reverse: ignored
-      if (camById(cmd.id) && !castableById(cmd.id)) {
+      if (!camById(cmd.id) || !!recRow(cmd.id) !== recActive()) {
+        ignored = true; // unknown, or a live cam in a recorded mode (or the reverse): ignored
+        break;
+      }
+      if (!castableById(cmd.id)) {
         // Web-only: the TV cannot play it (the phone shows it as Phone only and should not send it). Quietly ignored.
         note("castSkip", { camId: cmd.id, why: "web-only", reason: "phone" });
         castEvent("cam cast-no: ignored");
+        ignored = true;
         break;
       }
-      if (camById(cmd.id)) {
-        s.failed.delete(cmd.id);
-        if (cmd.id !== s.camId || pending) beginLoad(cmd.id, "cam");
-        if (quiet && pending && pending.camId === cmd.id) shownReason = "start"; // the phone's cam on connect, not a pick
-        if (!quiet) flash(camById(cmd.id).title);
-      }
+      s.failed.delete(cmd.id);
+      if (cmd.id !== s.camId || pending) beginLoad(cmd.id, "cam");
+      if (quiet && pending && pending.camId === cmd.id) shownReason = "start"; // the phone's cam on connect, not a pick
+      if (!quiet) flash(camById(cmd.id).title);
       break;
     case "settings":
       // BL-31 / BL-32: the phone's Rotation settings. Each field is optional and checked, so an older or newer phone is safe.
@@ -1917,6 +1957,10 @@ function handle(raw, senderId) {
       if (typeof cmd.video === "string") s.videoWant = cmd.video;
       if (typeof cmd.music === "string") s.musicWant = cmd.music;
       applyModes();
+      // BL-35: the first cast from a phone where nothing was picked yet: the TV offers its picker over these (remembered)
+      // modes, once per page life and only on a TV nobody has set up.
+      if (cmd.pickOnTv === true && !modesSeen && !setUpByTap && !picker.used) openPicker();
+      modesSeen = true;
       if (!quiet) flash(`${s.videoMode} / ${s.musicMode}`);
       break;
     case "keepPaused":
@@ -1946,8 +1990,104 @@ function handle(raw, senderId) {
     default:
       return;
   }
-  if (CONFIGURES.has(cmd.type) && !(cmd.type === "mix" && !mixById(cmd.id)) && !(cmd.type === "cam" && !castableById(cmd.id))) configured = true;
+  if (CONFIGURES.has(cmd.type) && !ignored) {
+    configured = true;
+    if (!quiet) setUpByTap = true;
+  }
+  if (pickerPick && !ignored) closePicker("phone", false); // the broadcast below carries tvPicker: false
   broadcast();
+}
+
+/* ---------------------------------------------------------------- first-cast picker (BL-35) */
+
+// Shown when a phone casts to a fresh TV without having picked anything yet: the windows this TV has content for, the
+// remembered one highlighted, and a 5 second countdown. Playback of the remembered modes already runs under it, so the
+// end of the countdown just lifts the picker. Every control stays on the phone: a pick there closes it at once.
+const PICKER_MS = 5000;
+const PICKER_OVERRIDES = new Set(["modes", "cam", "mix", "nextMix", "prevMix", "next", "prev"]);
+const PICKER_ART = { live: "live", train: "train", drive: "night", fireplace: "fire" };
+
+function pickerCount() {
+  return Math.min(PICKER_MS / 1000, Math.max(1, Math.ceil((picker.endAt - Date.now()) / 1000)));
+}
+
+function renderPicker() {
+  const root = $("tv-picker");
+  if (!root) return;
+  const modes = VIDEO_MODES.filter((m) => videoModeAvailable(m.id));
+  const music = (MUSIC_MODES.find((m) => m.id === s.musicMode) || {}).label || "";
+  const key = modes.map((m) => m.id).join(",") + "|" + s.videoMode + "|" + music;
+  const row = $("tv-picker-tiles");
+  if (row.dataset.key !== key) {
+    row.dataset.key = key;
+    row.replaceChildren(
+      ...modes.map((m) => {
+        const on = m.id === s.videoMode;
+        const tile = document.createElement("div");
+        tile.className = "tvp-tile" + (on ? " on" : "");
+        tile.dataset.value = m.id;
+        if (on) tile.setAttribute("aria-current", "true");
+        const img = document.createElement("img");
+        img.src = `icons/windows/${PICKER_ART[m.id]}.jpg`;
+        img.alt = "";
+        img.decoding = "async";
+        const title = document.createElement("span");
+        title.className = "tvp-title";
+        title.textContent = m.label;
+        tile.append(img, title);
+        if (on && music) {
+          const sub = document.createElement("span");
+          sub.className = "tvp-sub";
+          sub.textContent = music;
+          tile.append(sub);
+        }
+        return tile;
+      }),
+    );
+  }
+  const count = String(pickerCount());
+  const num = $("tv-picker-count");
+  if (num.textContent !== count) num.textContent = count;
+}
+
+function openPicker() {
+  const root = $("tv-picker");
+  if (!root) return;
+  picker.used = true;
+  picker.open = true;
+  picker.closedBy = "";
+  picker.endAt = Date.now() + PICKER_MS;
+  root.style.setProperty("--tvp-ms", `${PICKER_MS}ms`);
+  renderPicker();
+  root.hidden = false;
+  document.documentElement.classList.add("tvp-open"); // the lower third waits under the picker
+  root.classList.remove("gone");
+  void root.offsetWidth; // restart the ring animation
+  root.classList.add("on");
+  clearInterval(picker.tick);
+  picker.tick = setInterval(() => picker.open && renderPicker(), 200);
+  clearTimeout(picker.timer);
+  picker.timer = setTimeout(() => closePicker("timeout"), PICKER_MS);
+  note("picker", { open: true, video: s.videoMode, music: s.musicMode });
+  castEvent("picker open");
+}
+
+function closePicker(reason, announce = true) {
+  if (!picker.open) return;
+  picker.open = false;
+  picker.closedBy = reason;
+  clearTimeout(picker.timer);
+  clearInterval(picker.tick);
+  const root = $("tv-picker");
+  document.documentElement.classList.remove("tvp-open");
+  root.classList.remove("on");
+  root.classList.add("gone");
+  setTimeout(() => {
+    if (!picker.open) root.hidden = true;
+  }, 700);
+  note("picker", { open: false, reason, video: s.videoMode, music: s.musicMode });
+  castEvent(`picker ${reason}`);
+  if (announce) broadcast(); // the phone hears the picker is gone (the timeout has no command of its own)
 }
 
 /* ---------------------------------------------------------------- keep alive (Cast) */
@@ -2193,6 +2333,7 @@ function applyModes() {
   s.videoMode = video;
   s.musicMode = music;
   if (videoChanged) s.pinned = false; // Pin belongs to Live cams; it must not hold a recording on repeat
+  if (picker.open) renderPicker(); // the Library may have just arrived: more windows to show
   if (wantedCam && !wantedFitsMode(wantedCam)) wantedCam = null;
   if (!mixById(s.mixId)) {
     const id = randomOther(mixList().map((m) => m.id), s.mixId);
@@ -2293,6 +2434,11 @@ Object.defineProperty(window, "__receiverDebug", {
     get splashDone() { return splashDone; },
     // Unavailable message and pause cover currently on screen.
     get unavailable() { return unavailableShown; },
+    // BL-35 first-cast picker: on screen, the number shown, the highlighted window, and what closed it.
+    get picker() {
+      const on = document.querySelector("#tv-picker .tvp-tile.on");
+      return { open: picker.open, used: picker.used, visible: !!$("tv-picker") && !$("tv-picker").hidden, count: picker.open ? pickerCount() : null, shown: ($("tv-picker-count") || {}).textContent || "", highlighted: on ? on.dataset.value : null, windows: Array.from(document.querySelectorAll("#tv-picker .tvp-tile")).map((e) => e.dataset.value), closedBy: picker.closedBy };
+    },
     get pauseCover() { return !!($("pause-cover") && $("pause-cover").classList.contains("on")); },
   },
 });
