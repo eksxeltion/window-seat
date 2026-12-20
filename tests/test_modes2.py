@@ -81,7 +81,7 @@ with sync_playwright() as p:
         out = [json.loads(m["data"]) if isinstance(m["data"], str) else m["data"] for m in pg.evaluate("()=>__mockCast.sent")]
         return [d for d in out if kind is None or d.get("type") == kind]
 
-    tv = {"type": "state", "configured": True, "build": "2026-12-19.54", "videoMode": "live", "musicMode": "chill-rap", "camId": None, "mixId": None, "playingMixId": None, "volume": 60, "interval": 60}
+    tv = {"type": "state", "configured": True, "build": "2026-12-19.55", "videoMode": "live", "musicMode": "chill-rap", "camId": None, "mixId": None, "playingMixId": None, "volume": 60, "interval": 60}
 
     def reply(pg, **patch):
         tv.update(patch)
@@ -113,7 +113,7 @@ with sync_playwright() as p:
     check("casting: the four window tiles", pg.eval_on_selector_all("#remote-modes .tile", "a=>a.map(e=>e.dataset.value)") == ["live", "train", "drive", "fireplace"])
     html = pg.content()
     check("casting: removed strings are gone", "Phone is a remote" not in html and "confirms each tap" not in html)
-    check("casting: TV build line", pg.text_content("#remote-build") == "TV build 2026-12-19.54")
+    check("casting: TV build line", pg.text_content("#remote-build") == "TV build 2026-12-19.55")
     shot(pg, "1-casting-home")
 
     # ---- night drive

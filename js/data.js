@@ -73,3 +73,5 @@ export const MIXES = [
   { id: "x82u-ErXQvc", title: "このまま曖昧でいよう。 Acoustic ver.", en: "Let's stay vague like this (acoustic)", minutes: 71 },
   { id: "wJ0qLG0tEuc", title: "迷いは、時に美しく見えるよね。 Acoustic ver.", en: "Doubt can look beautiful sometimes (acoustic)", minutes: 68 },
 ];
+// BL-35: built-in mixes are normal (not prioritized) until the Mixes tab `decision` column says "prioritize".
+for (const m of MIXES) m.prioritized = m.prioritized === true;
