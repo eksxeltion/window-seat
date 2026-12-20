@@ -1,6 +1,6 @@
 // Window Seat: rotating live cams with Tokyo Chill Lab mixes underneath.
 import { CAMS, MUSIC_CHANNEL, MIXES } from "./data.js";
-import { VIDEO_MODES, MUSIC_MODES, videoRows, musicMixes, videoModeAvailable, musicModeAvailable, effectiveVideoMode, effectiveMusicMode, defaultMusic, wantedMusic, startSeconds, randomOther, preferLong } from "./modes.js";
+import { VIDEO_MODES, MUSIC_MODES, videoRows, musicMixes, videoModeAvailable, musicModeAvailable, effectiveVideoMode, effectiveMusicMode, defaultMusic, wantedMusic, startSeconds, weightedOther, preferLong } from "./modes.js";
 import qrcode from "./qr.js";
 import { initCast, castConfigured, remoteModes, resendModesToTv, sendConfigToTv, sendCamsToTv, sendSettingsToTv, isCasting, syncRemoteMode, remoteCmd, remoteMix, remoteCam, remoteVolume, remoteState, castDebugInfo, sendDebugToTv, sendShuffleToTv, telemetryCastState, telemetryCastSessionId, castAvailable, tvConfirmed } from "./cast.js";
 import { initDebug, isDebugOn } from "./debug.js";
@@ -115,15 +115,8 @@ const savedMix = store.get("mix", null);
 const savedVolume = Number(store.get("volume", 60));
 store.remove("shuffle"); // Shuffle is session-only now (on at every load); drop the value older builds stored
 
-/** A random mix from the list, never `avoidId` when there is another one to choose. */
-function randomMixId(avoidId) {
-  if (!MIXES.length) return null;
-  if (MIXES.length === 1) return MIXES[0].id;
-  let m;
-  do m = MIXES[Math.floor(Math.random() * MIXES.length)];
-  while (m.id === avoidId);
-  return m.id;
-}
+/** A weighted random mix from the list (prioritized mixes count twice), never `avoidId` when there is another one. */
+const randomMixId = (avoidId) => weightedOther(MIXES, avoidId);
 
 /* ---------------------------------------------------------------- state */
 
@@ -233,7 +226,7 @@ const quietly = (fn) => {
 };
 
 /* A recorded video (Library row), shaped like a cam so the one local pipeline loads it. */
-const asCam = (r) => ({ id: r.id, title: r.title, country: r.country, city: r.city, place: r.city, region: "", type: "", tags: [], default: true, timezone: "", castable: true, webOnly: false, durationMin: r.durationMin, recorded: true });
+const asCam = (r) => ({ id: r.id, title: r.title, country: r.country, city: r.city, place: r.city, region: "", type: "", tags: [], default: true, timezone: "", castable: true, webOnly: false, durationMin: r.durationMin, recorded: true, prioritized: r.prioritized === true });
 const recRow = (id) => LIBRARY.find((r) => r.kind === "video" && r.id === id) || null;
 const windowId = () => effectiveVideoMode(state.videoMode);
 const recording = () => windowId() !== "live";
@@ -259,7 +252,7 @@ const savedMixFor = (mode) => {
 const windowMix = () => {
   const mode = windowMusic();
   const list = musicMixes(mode);
-  return savedMixFor(mode) || (list.some((m) => m.id === state.mixId) ? state.mixId : randomOther(list.map((m) => m.id)) || state.mixId);
+  return savedMixFor(mode) || (list.some((m) => m.id === state.mixId) ? state.mixId : weightedOther(list) || state.mixId);
 };
 const isEnabled = (id) => {
   if (id in state.enabledOverrides) return state.enabledOverrides[id];
@@ -511,7 +504,7 @@ function isCurrentLoad() {
 function pickCam(fromId, dir = 1) {
   const pool = rotationCams();
   if (!pool.length) return null;
-  if (recording()) return randomOther(pool.map((c) => c.id), fromId);
+  if (recording()) return weightedOther(pool, fromId); // prioritized videos count twice, never the same twice in a row
   if (pool.length === 1) return pool[0].id;
   const n = CAMS.length;
   const start = CAMS.findIndex((c) => c.id === fromId);
@@ -917,7 +910,8 @@ function retryCams() {
 function startCams() {
   const checked = checkedCams();
   const list = recording() ? rotationCams() : rotationPool(checked.length ? checked : CAMS, timeRules());
-  beginLoad(list[Math.floor(Math.random() * list.length)].id, 1, 0, "start");
+  const first = recording() ? weightedOther(list) : list[Math.floor(Math.random() * list.length)].id;
+  beginLoad(first, 1, 0, "start");
 }
 
 /* ================================================================ music */
@@ -966,6 +960,9 @@ function createMusicPlayer() {
         // could reach it: cue the current one, or Start would play the video the iframe was created with.
         if (state.mixId && state.mixId !== createdWith) quietly(() => musicPlayer.cueVideoById({ videoId: state.mixId, startSeconds: 0 }));
         applyVolume();
+        // The mix can change while the player loads (the Library brings the window's saved music, and rebuildLists
+        // cannot cue a player that is not ready): cue the current one so Start plays it, not the creation-time mix.
+        if (state.mixId && state.mixId !== createdWith) quietly(() => musicPlayer.cueVideoById({ videoId: state.mixId, startSeconds: 0 }));
         if (state.started) startMusic();
       },
       onStateChange: (e) => onMusicState(e.data),
@@ -1094,7 +1091,7 @@ function nextMix() {
   if (viaTv(() => remoteCmd("next-mix"))) return;
   // Shuffle: a random mix, never the same one twice in a row. Off: the next one in sheet order.
   const list = musicMixes(windowMusic());
-  if (state.shuffle) return playMix(randomOther(list.map((m) => m.id), state.mixId));
+  if (state.shuffle) return playMix(weightedOther(list, state.mixId));
   const i = list.findIndex((m) => m.id === state.mixId);
   playMix(list[(i + 1) % list.length].id);
 }
@@ -1235,9 +1232,10 @@ function savePick(mixId) {
 
 function reshuffleForStart() {
   const mode = windowMusic();
-  const ids = musicMixes(mode).map((m) => m.id);
-  // The window's saved mix, else a random one (shuffle on), else the current one if it belongs to the window.
-  state.mixId = savedMixFor(mode) || (state.shuffle ? randomOther(ids, state.mixId) : ids.includes(state.mixId) ? state.mixId : ids[0]) || state.mixId;
+  const list = musicMixes(mode);
+  const ids = list.map((m) => m.id);
+  // The window's saved mix, else a weighted random one (shuffle on), else the current one if it belongs to the window.
+  state.mixId = savedMixFor(mode) || (state.shuffle ? weightedOther(list, state.mixId) : ids.includes(state.mixId) ? state.mixId : ids[0]) || state.mixId;
   state.playingMixId = null;
   store.set("mix", state.mixId);
 }
@@ -1834,7 +1832,12 @@ function applyModeChange(send = true) {
 }
 
 function setVideoMode(value) {
-  if (!videoModeAvailable(value) || windowId() === value) return;
+  if (!videoModeAvailable(value)) return;
+  if (windowId() === value) {
+    // BL-35: the TV's picker is up with this window highlighted: the tap is still the pick, so the TV closes it at once.
+    if (isCasting() && remoteState().tvPicker === true) remoteModes(value, state.musicMode);
+    return;
+  }
   state.videoMode = value;
   state.pinned = false;
   musicTab = null;
@@ -2789,7 +2792,7 @@ function setupCast() {
   }
   if (note) note.textContent = "Tap the Cast button in Chrome and pick your TV. This page then becomes a remote.";
   initCast({
-    getLocal: () => ({ wantVideo: state.videoMode, wantMusic: LIBRARY.length ? windowMusic() : wantedMusic(state.videoMode, state.picks[state.videoMode]?.mode), videoMode: windowId(), musicMode: windowMusic(), includeWebOnly: state.includeWebOnly, camView: state.camView, camId: state.currentCamId, mixId: savedMixFor(windowMusic()) || state.mixId, interval: state.intervalSec, volume: state.volume, muted: state.muted, shuffle: state.shuffle, camIds: tvCamIds(), ...timeRules() }),
+    getLocal: () => ({ wantVideo: state.videoMode, wantMusic: LIBRARY.length ? windowMusic() : wantedMusic(state.videoMode, state.picks[state.videoMode]?.mode), videoMode: windowId(), musicMode: windowMusic(), includeWebOnly: state.includeWebOnly, camView: state.camView, camId: state.currentCamId, mixId: savedMixFor(windowMusic()) || state.mixId, interval: state.intervalSec, volume: state.volume, muted: state.muted, shuffle: state.shuffle, camIds: tvCamIds(), pickedOnPhone, ...timeRules() }),
     onStart: pauseLocalForCast,
     onEnd: resumeAfterCast,
     // Joined a TV another sender set up: the Cams sheet takes the TV's pool and rules, so one toggle sends only that change.
@@ -3247,8 +3250,14 @@ function onKeyDown(e) {
   }
 }
 
+/** BL-35: a window, video, cam or mix the user tapped on this phone in this page's life. A first cast without one lets
+ *  the TV show its own picker (js/receiver.js), with the remembered window highlighted and a short countdown. */
+let pickedOnPhone = false;
+const PICKS = new Set(["video-mode", "play-video", "watch", "play-mix"]);
+
 function handleAction(action, btn) {
   const id = btn?.dataset.id;
+  if (PICKS.has(action)) pickedOnPhone = true;
   switch (action) {
     case "prev":
       return skip(-1);

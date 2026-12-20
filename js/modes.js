@@ -39,7 +39,7 @@ export const videoRows = (mode) => playable("video", mode);
 /** The music list of a mode in the shape of a mix: chill-rap is the Mixes tab; the others come from the Library. */
 export function musicMixes(mode) {
   if (mode === DEFAULT_MUSIC_MODE) return MIXES;
-  return playable("music", mode).map((r) => ({ id: r.id, title: r.title, en: r.title, minutes: r.durationMin || 60 }));
+  return playable("music", mode).map((r) => ({ id: r.id, title: r.title, en: r.title, minutes: r.durationMin || 60, prioritized: r.prioritized === true }));
 }
 
 export function videoModeAvailable(mode) {
@@ -66,6 +66,26 @@ export function startSeconds(durationMin, rand = Math.random) {
 export function randomOther(ids, avoidId, rand = Math.random) {
   const rest = ids.length > 1 ? ids.filter((id) => id !== avoidId) : ids;
   return rest.length ? rest[Math.floor(rand() * rest.length)] : null;
+}
+
+/** BL-35: weight of a row in random picks. Prioritized rows (decision column "prioritize") count twice. */
+export const PRIORITY_WEIGHT = 2;
+export const pickWeight = (item) => (item && item.prioritized === true ? PRIORITY_WEIGHT : 1);
+
+/** Weighted random id from items ({ id, prioritized }), never avoidId when there is another item. Used by the phone and
+ *  the TV for recorded videos (train, drive, fireplace) and music (chill-rap mixes, anime-lofi, holiday). Live cams keep
+ *  randomOther (the Cams tab has no decision column). */
+export function weightedOther(items, avoidId, rand = Math.random) {
+  const list = Array.isArray(items) ? items.filter((it) => it && it.id) : [];
+  const rest = list.length > 1 ? list.filter((it) => it.id !== avoidId) : list;
+  if (!rest.length) return null;
+  const total = rest.reduce((sum, it) => sum + pickWeight(it), 0);
+  let x = rand() * total;
+  for (const it of rest) {
+    x -= pickWeight(it);
+    if (x < 0) return it.id;
+  }
+  return rest[rest.length - 1].id;
 }
 
 export const TRAIN_MIN_MINUTES = 30;

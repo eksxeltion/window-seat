@@ -219,11 +219,11 @@ Height 52px, pill radius, navy fill, white label in Plus Jakarta 600. Full width
 
 ### Ghost button
 
-Same height, transparent fill, navy label, no border (or a hairline only if it sits on a busy photo). Used for "Open in TV browser" and "About".
+Same height, transparent fill, navy label, no border (or a hairline only if it sits on a busy photo). Used for "About and credits".
 
 ### Start screen (Home)
 
-Bright canvas. Wordmark (Shade mark plus "Window Seat"), a one-line tagline, a "Right now" hero, a full-width Start watching button, then Cast to your TV (official Cast icon), then quieter ghost actions for "Open in TV browser" and "About and credits".
+Bright canvas. Wordmark (Shade mark plus "Window Seat"), a one-line tagline, a "Right now" hero, a full-width Start watching button, then Cast to your TV (official Cast icon), then a quieter ghost action for "About and credits". When the Library has a recorded window, the Window tiles and a Music row with Change sit above Start watching (see `docs/modes.md`). There is no "Open in TV browser" button (removed in Modes round 2 phase 1).
 
 This is the phone and desktop Home. TV browsers and `?tv=1` get the 10-foot start below instead.
 
@@ -233,7 +233,7 @@ When `body` has `.tv`, the phone card is replaced by a two-pane 10-foot layout o
 
 - Left pane: the "Right now" cam still, 864px wide at 16:9, radius 24, media edge to edge. The "Right now" text card is not shown.
 - Right pane: the Shade mark (88px) and "Window Seat" 72/84 Fraunces 600, the tagline 32/40 ink-secondary, then two 88px pills with 32/40 Plus Jakarta 600 labels: "Start watching" (navy, autofocused) and "Cast from your phone" (outlined). "Cast from your phone" opens a panel with a QR for the app, so someone on the couch can open it on a phone and Cast. "About and credits" stays one D-pad step below as a 72px ghost pill.
-- Not shown: the phone "Cast to your TV" pill and "Open in TV browser".
+- Not shown: the phone "Cast to your TV" pill.
 - D-pad focus: 4px `#8CC3D6` ring, 2px offset, focused start buttons scale to 1.04 (no scale with reduced motion). The 4px ring applies to every focusable on a TV browser.
 
 Tagline: "Live windows onto the world, with soft music, made for your TV." This is intentionally wider than Japan. About copy can still lead with Japan.
@@ -273,7 +273,7 @@ The rotation hairline ("Next cam in 2:14") is visible only when rotation is on. 
 
 A centered cluster, like a music player:
 
-- Previous cam (64px).
+- Previous cam (64px), on the local player only. The casting remote has no Previous cam.
 - Pause / play (72px, filled circle, contrasting icon). This pauses or resumes the whole feed, not rotation.
 - Next cam (64px).
 
@@ -304,7 +304,7 @@ Filters sit under Now playing: "In rotation", "Region" (a menu of the four regio
 
 List header: a count of the cams currently shown ("97 cams", or "11 cams match" while searching), plus All and None. All and None act on the cams shown, so a filter makes them precise (for example, All inside Japan). None shows a snackbar with Undo, through the same `setManyEnabled` path as a single check, for 6 seconds, one at a time. Undo restores exactly the cams that changed.
 
-Regions: one flat list under four region headings, not 25 country accordions. The regions are Japan, Asia Pacific (including Oceania), Europe, and Americas, in that order. Each heading opens or closes its region (BL-35): when the sheet opens, the region of the cam playing is open and the others are closed (the first region when nothing plays), and a search or filter opens every region so no match hides behind a heading. Jump-to opens the playing cam's region. Each heading also has a tri-state checkbox, aligned with the row checks: checked when every shown cam of the region is in rotation, unchecked when none is, indeterminate when some are. A tap on it puts every shown cam of the region in rotation (or, when all already are, takes them out) through the same path as the row checks, so a casting TV gets the pool; it never opens or closes the region or the sheet. A quiet count of the region's cams sits beside the name. Within a region, keep the existing list order (the config sheet is already sorted Japan first, then west by UTC offset, then city and name, and the client does not re-sort). A cam with a blank country goes in Americas if it is clearly in that region, otherwise in Asia Pacific only when that is the honest fit; do not invent a fifth heading. Region headings are quiet typographic lines with a chevron, not sticky accordion cards.
+Regions: one flat list under four region headings, not 25 country accordions. The regions are Japan, Asia Pacific (including Oceania), Europe, and Americas, in that order. Each heading opens or closes its region (BL-35): when the sheet opens, the region of the cam playing is open and the others are closed (the first region with available cams when nothing plays), and a search or filter opens every region so no match hides behind a heading. Jump-to opens the playing cam's region. Each heading also has a tri-state checkbox, aligned with the row checks: checked when every shown cam of the region is in rotation, unchecked when none is, indeterminate when some are. A tap on it puts every shown cam of the region in rotation (or, when all already are, takes them out) through `setManyEnabled`, so a casting TV gets the pool once; it never opens or closes the region or the sheet. A quiet count of the region's cams sits beside the name. Within a region, keep the existing list order (the config sheet is already sorted Japan first, then west by UTC offset, then city and name, and the client does not re-sort). A cam with a blank country goes in Americas if it is clearly in that region, otherwise in Asia Pacific only when that is the honest fit; do not invent a fifth heading. Region headings are quiet typographic lines with a chevron, not sticky accordion cards.
 
 Each row: a 20px checkbox, the name, the city (and the type when a search or type filter makes it useful), and a right-hand local time (14/20 regular, ink-secondary, tabular figures; muted to ink-tertiary when sleeping or unchecked; an "Asleep" mark when relevant). There is no separate play button. The checkbox only changes rotation. Tapping the rest of the row plays that cam now and does not change the checkbox. While casting, that plays the cam on the TV now and rotation continues. Pinning stays on the Pin cam button, never on a row tap. Playing a cam from its row can open a sleeping or unchecked cam. Pinning still wins over the night rule. The current cam is accented in the Now playing card; a Playing label may also appear as an exception on its list row.
 
@@ -315,7 +315,7 @@ Search and Settings sit in a bottom dock, both in thumb reach. Search is a calm 
 Rotation settings:
 
 - Subtitle while casting: "Applies to the TV while casting."
-- Time of day is one segmented control with three mutually exclusive options: All hours, Skip night (the default), and Daytime. Helper copy: "Skip night: midnight to 6 AM local sits out. Daytime is 7 AM to 7 PM." The control is session-only and resets each visit (Skip night on). A sleeping cam stays visible in list order, marked with its local time and an "Asleep" label, and sits out of rotation unless All hours is selected. Daytime rotates only cams where it is 7 AM to 7 PM local time. The phone still sends the existing `skipSleeping` and `onlyDaytime` flags to the TV (Skip night: skip sleeping on, only daytime off; Daytime: only daytime on, skip sleeping stays on; All hours: both off). Do not keep two overlapping toggles.
+- Skip sleeping cams is one switch row, on by default, with the caption "Cams where it is midnight to 6 AM sit out." It is session-only and resets each visit. A sleeping cam stays visible in list order, marked with its local time and an "Asleep" label, and sits out of rotation while the switch is on. The phone sends `skipSleeping` to the TV (`onlyDaytime` stays off). It replaced the three-way Time of day control (All hours, Skip night, Daytime) in Modes round 2 phase 1.
 - Playback: "Change cam every", 30 s or 60 s, default 60 s, with the caption "How long each cam stays on the TV." (or on this phone when not casting).
 - Lite mode is hidden while casting. It remains available for local play only, as a secondary control, with the caption that it is a smaller picture for slow connections on this phone.
 - Include web-only cams (BL-31) is a switch row, on by default, with the caption "Web-only cams pause the TV's music while they play. Turn off to keep them out of the TV's automatic rotation. A cam you pick yourself still plays." Cam view (BL-32) is a two-option segmented control (radio pattern, arrow keys move and select): Whole picture (default) and Fill screen. See Cast settings.
@@ -328,7 +328,7 @@ Mock local times in the Rams v1 artboards use a 3:32 PM Pacific phone clock with
 
 ### Mix picker (sheet)
 
-Same sheet pattern as the cam menu, following the v2 Mix picker artboard. Header "Mix" (Title sm, 22/28 Jakarta 600), subtitle with the current mix name such as "Tokyo Chill Lab" (14/20 500, secondary), and Done (16/20 600, accent).
+Same sheet pattern as the cam menu, following the v2 Mix picker artboard. Header "Music" (Title sm, 22/28 Jakarta 600), subtitle "Tap a mix to try it. Saved for {window}." (14/20 500, secondary), and Done (16/20 600, accent). When 2 or more genres have content, a tab per genre sits under the header. Tapping a mix plays it at once and the sheet stays open; the row reads Opening, then Playing, or Not playing after 20 seconds (see `docs/modes.md`).
 
 **Shuffle is on by default for every session.** When it is on, Window Seat picks a random mix and plays it from the beginning. It does not start partway through a playlist, for now. When a mix ends, shuffle picks another random mix, never the same one twice in a row, and that one also starts at the beginning. The user can turn shuffle off for the current session. With it off, mixes play in sheet order from the current one.
 
@@ -373,7 +373,7 @@ No debug strip unless Debug mode is on. See Debug mode.
 ## Cast settings (BL-31, BL-32)
 
 Two phone settings in the Rotation settings sheet that reach the TV. Both are stored on the phone (`windowSeat.includeWebOnly`,
-`windowSeat.camView`), so unlike Time of day they survive a reload. The phone sends one command,
+`windowSeat.camView`), so unlike Skip sleeping cams they survive a reload. The phone sends one command,
 `{type:"settings", includeWebOnly:boolean, camView:"whole"|"fill", silent:true}`, when either changes, when a new Cast session
 pushes its choices, and on every join of a running TV (the saved values win; a join still never replaces the TV's lists). The
 receiver checks each field, ignores anything else, keeps them in its state (and in every `state` reply as `includeWebOnly` and
@@ -413,9 +413,9 @@ These decisions are locked for the v2 and v3 mocks.
 1. **Pause pauses the entire feed.** Video and music both stop. Resume jumps the cam to the live edge and continues the mix.
 2. **Pin stops auto rotation only.** The current cam stays on screen and music keeps playing. Pin and pause are visually distinct and can combine.
 3. **Volume is for the mix only.** Cam audio is always muted, with no control for it.
-4. **Inclusion from the full list, plus filters.** The in-rotation cams start checked. Users uncheck from that list, or use All / None on the cams currently shown. In rotation, Region and Type are filters that hide or show rows; they do not change checks. Time of day is one session-only control: All hours, Skip night (default, midnight to 6 AM local sits out), or Daytime (7 AM to 7 PM local).
+4. **Inclusion from the full list, plus filters.** The in-rotation cams start checked. Users uncheck from that list, or use All / None on the cams currently shown. In rotation, Region and Type are filters that hide or show rows; they do not change checks. Skip sleeping cams is one session-only switch, on by default (midnight to 6 AM local sits out).
 
-5. **While casting, the phone is a remote.** No live cam on the phone. On a light canvas, top to bottom: the casting pill with the official connected Cast icon, a still of the current cam (navy panel until it loads), the cam title (Title, 22/28 600), and the place and local time ("Tokyo, Japan · 8:32 AM", place only when the time is unknown). At the bottom: a 48px Pin cam chip (or "Pinned" when on), then previous, a 72px filled play or pause circle, next; a music line (note icon, 8px volume track, "Music"); two equal buttons, "Cams" (with a count such as "77 in rotation") and "Mix", that open the same sheets as the local player; then a quiet footer of connection status ("Connected"), the TV build ("TV build 2026-11-20.35"), and Stop casting. Do not show "Phone is a remote" or "The TV confirms each tap." There is no second cam or mix list on the remote itself. Time of day and the rotation interval live in the Rotation settings sheet opened from the Cams dock; mute, shuffle and next mix live in the Mix sheet. Lite mode is hidden while casting.
+5. **While casting, the phone is a remote.** No live cam on the phone. On a light canvas, top to bottom: the casting pill with the official connected Cast icon and Stop casting beside it, a still of the current cam (navy panel until it loads), the cam title (Title, 22/28 600), and the place and local time ("Tokyo, Japan · 8:32 AM", place only when the time is unknown). Then a 48px Pin cam chip (or "Pinned" when on; hidden in a recorded window), a 72px filled play or pause circle, and Next cam (Next video in a recorded window); there is no Previous cam on the remote (removed in Modes round 2 phase 1). Then a music line (note icon, 8px volume track), the Window tiles when the Library has a recorded window, and two rows, "Cams" (with a count such as "77 in rotation"; "Videos" in a recorded window) and "Music", that open the same drawers as the local player; then a quiet footer of connection status ("Connected") and the TV build ("TV build 2026-12-12.44"). Do not show "Phone is a remote" or "The TV confirms each tap." There is no second cam or mix list on the remote itself. Skip sleeping cams and the rotation interval live in the Rotation settings sheet opened from the Cams dock; mute, shuffle and next mix live in the Music sheet. Lite mode is hidden while casting. On short phones (up to 600px wide and 860px tall, such as 360x740 and 390x844; BL-35) the remote tightens instead of dropping anything: a 150px picture, a 72px transport row, 84px Window tiles, 56px menu rows and 8px gaps, so every control from Stop casting to the footer fits above the fold with no scrolling.
 
 6. **Local play is full screen.** Controls overlay the cam, with a collapse toggle and an exit.
 
@@ -424,7 +424,7 @@ These decisions are locked for the v2 and v3 mocks.
 9. **A paused TV rests after 30 minutes.** The Cast session ends so the TV can return to its ambient screen.
 10. **Local time comes from the sheet's timezone column.** IANA names such as Asia/Tokyo.
 
-Lite mode is hidden while casting. For local play, Lite mode and "Open in TV browser" stay available but are secondary. They are not in the primary transport.
+Lite mode is hidden while casting. For local play, Lite mode stays available in Rotation settings but is secondary. They are not in the primary transport.
 
 ## Debug mode
 
