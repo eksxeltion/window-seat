@@ -270,16 +270,26 @@ process.stdin.on('end', async () => {
   for (const sc of scenarios) {
     process.env.CHECKOUT_OUTCOME = sc.checkout || 'success';
     const calls = [];
+    // PRs known to the mocked API (default: one open same-repo PR #7 against main).
+    const prs = sc.prs || [{ number: 7, state: 'open', base: { ref: 'main' },
+      head: { sha: 'abc123', ref: 'feature', repo: { full_name: 'o/r' } } }];
+    const filesOf = (n) => (sc.filesByPr && sc.filesByPr[n]) || sc.files;
     const fail = (status, msg) => { const e = new Error(msg); e.status = status; return e; };
     const rec = (name, fn) => async (params) => { calls.push([name, params]); return fn ? fn(params) : { data: {} }; };
     const github = {
       rest: {
         pulls: {
-          get: rec('pulls.get', () => {
+          get: rec('pulls.get', (p) => {
             if (sc.pullsGetFails) throw fail(503, 'pulls.get 503');
-            return { data: { changed_files: sc.files.length } };
+            const pr = prs.find((x) => x.number === p.pull_number) || { number: p.pull_number };
+            return { data: { state: 'open', base: { ref: 'main' }, ...pr, changed_files: filesOf(p.pull_number).length } };
           }),
           listFiles: rec('pulls.listFiles'),
+          // Non-paginated list, used only for the head=owner:branch lookup of closed PRs.
+          list: rec('pulls.list', (p) => ({
+            data: prs.filter((x) => p.head && x.head && x.head.repo
+              && p.head === x.head.repo.full_name.split('/')[0] + ':' + x.head.ref),
+          })),
         },
         issues: {
           listLabelsOnIssue: rec('issues.listLabelsOnIssue'),
@@ -297,12 +307,20 @@ process.stdin.on('end', async () => {
       paginate: async (fn, params) => {
         if (fn === github.rest.pulls.listFiles) {
           calls.push(['paginate.listFiles', params]);
-          if (sc.listFilesFails) throw fail(502, 'listFiles 502 Bad Gateway');
-          return sc.files;
+          if (sc.listFilesFails && (sc.listFilesFails === true || sc.listFilesFails === params.pull_number)) {
+            throw fail(502, 'listFiles 502 Bad Gateway');
+          }
+          return filesOf(params.pull_number);
         }
         if (fn === github.rest.issues.listLabelsOnIssue) {
           calls.push(['paginate.listLabelsOnIssue', params]);
-          return sc.labels.map((name) => ({ name }));
+          const labels = (sc.labelsByPr && sc.labelsByPr[params.issue_number]) || sc.labels;
+          return labels.map((name) => ({ name }));
+        }
+        if (fn === github.rest.pulls.list) {
+          calls.push(['paginate.pulls.list', params]);
+          if (sc.pullsListFails) throw fail(502, 'pulls.list 502');
+          return prs.filter((x) => (x.state || 'open') === params.state);
         }
         throw new Error('unexpected paginate');
       },
@@ -313,13 +331,21 @@ process.stdin.on('end', async () => {
       warning: (m) => logs.push(['warning', m]),
       error: (m) => logs.push(['error', m]),
     };
+    // Default event: workflow_run of a ci run for same-repo PR #7, with pull_requests filled in.
+    const run = {
+      id: 99,
+      event: 'pull_request',
+      head_sha: 'abc123',
+      head_branch: 'feature',
+      head_repository: { full_name: 'o/r' },
+      pull_requests: [{ number: 7, base: { ref: 'main', repo: { name: 'r' } } }],
+      ...(sc.run || {}),
+    };
+    const eventName = sc.event || 'workflow_run';
     const context = {
       repo: { owner: 'o', repo: 'r' },
-      payload: {
-        action: sc.action || 'synchronize',
-        label: sc.removedLabel ? { name: sc.removedLabel } : undefined,
-        pull_request: { number: 7, changed_files: sc.files.length },
-      },
+      eventName,
+      payload: eventName === 'workflow_run' ? { action: 'completed', workflow_run: run } : {},
     };
     const fakeRequire = (id) => {
       if (id === 'path') return realPath;
@@ -356,9 +382,52 @@ SCENARIOS = [
      "labels": ["risk:green", "risk:yellow"]},
     {"name": "clean", "files": [{"filename": "js/a.js", "patch": "@@ -1 +1 @@\n+const delay = 1;", "changes": 1}],
      "labels": ["risk:green"]},
-    {"name": "red removed while still matching", "action": "unlabeled", "removedLabel": "risk:red",
+    # There are no label events any more: a matching PR without risk:red (for example after someone removed it)
+    # gets it back on the next workflow_run or schedule run.
+    {"name": "red removed while still matching",
      "files": [{"filename": ".github/workflows/ci.yml", "patch": "@@ -1 +1 @@\n+x", "changes": 1}],
      "labels": ["hold"]},
+    {"name": "vercel.json red path", "files": [{"filename": "vercel.json", "patch": "@@ -1 +1 @@\n+{}", "changes": 1}],
+     "labels": ["risk:green"]},
+    {"name": "non-PR ci run (push to main)", "run": {"event": "push", "head_branch": "main", "pull_requests": []},
+     "files": [{"filename": "vercel.json", "patch": "@@ -1 +1 @@\n+{}", "changes": 1}], "labels": []},
+    {"name": "fork PR, empty pull_requests, found by head sha",
+     "run": {"pull_requests": [], "head_sha": "f00d", "head_branch": "main", "head_repository": {"full_name": "fork/r"}},
+     "prs": [{"number": 7, "base": {"ref": "main"}, "head": {"sha": "abc123", "ref": "feature", "repo": {"full_name": "o/r"}}},
+             {"number": 12, "base": {"ref": "main"}, "head": {"sha": "f00d", "ref": "main", "repo": {"full_name": "fork/r"}}}],
+     "files": [{"filename": "vercel.json", "patch": "@@ -1 +1 @@\n+{}", "changes": 1}], "labels": ["risk:green"]},
+    {"name": "fork PR, head moved, found by head repo and branch",
+     "run": {"pull_requests": [], "head_sha": "old1", "head_branch": "patch-1", "head_repository": {"full_name": "fork/r"}},
+     "prs": [{"number": 12, "base": {"ref": "main"}, "head": {"sha": "new2", "ref": "patch-1", "repo": {"full_name": "fork/r"}}}],
+     "files": [{"filename": ".github/x.yml", "patch": "@@ -1 +1 @@\n+x", "changes": 1}], "labels": []},
+    {"name": "PR run but no PR resolvable",
+     "run": {"pull_requests": [], "head_sha": "zzz", "head_branch": "gone", "head_repository": {"full_name": "fork/r"}},
+     "files": [], "labels": []},
+    {"name": "PR closed since ci ran",
+     "run": {"pull_requests": [], "head_sha": "c1", "head_branch": "done", "head_repository": {"full_name": "fork/r"}},
+     "prs": [{"number": 13, "state": "closed", "base": {"ref": "main"},
+              "head": {"sha": "c1", "ref": "done", "repo": {"full_name": "fork/r"}}}],
+     "files": [], "labels": []},
+    {"name": "PR targets another base",
+     "run": {"pull_requests": [], "head_sha": "d1", "head_branch": "x", "head_repository": {"full_name": "fork/r"}},
+     "prs": [{"number": 14, "base": {"ref": "release"}, "head": {"sha": "d1", "ref": "x", "repo": {"full_name": "fork/r"}}}],
+     "files": [{"filename": "vercel.json", "patch": "@@ -1 +1 @@\n+{}", "changes": 1}], "labels": []},
+    {"name": "fresh PR is closed", "prs": [{"number": 7, "state": "closed", "base": {"ref": "main"},
+                                           "head": {"sha": "abc123", "ref": "feature", "repo": {"full_name": "o/r"}}}],
+     "files": [{"filename": "vercel.json", "patch": "@@ -1 +1 @@\n+{}", "changes": 1}], "labels": []},
+    {"name": "schedule: sweeps open PRs against main", "event": "schedule",
+     "prs": [{"number": 20, "base": {"ref": "main"}, "head": {"sha": "a", "ref": "a", "repo": {"full_name": "o/r"}}},
+             {"number": 21, "base": {"ref": "main"}, "head": {"sha": "b", "ref": "b", "repo": {"full_name": "f/r"}}},
+             {"number": 22, "base": {"ref": "release"}, "head": {"sha": "c", "ref": "c", "repo": {"full_name": "o/r"}}},
+             {"number": 23, "state": "closed", "base": {"ref": "main"}, "head": {"sha": "d", "ref": "d", "repo": {"full_name": "o/r"}}}],
+     "filesByPr": {"21": [{"filename": "vercel.json", "patch": "@@ -1 +1 @@\n+{}", "changes": 1}]},
+     "files": [{"filename": "js/a.js", "patch": "@@ -1 +1 @@\n+const delay = 1;", "changes": 1}],
+     "labelsByPr": {"21": ["risk:yellow"]}, "labels": ["risk:green"]},
+    {"name": "schedule: one PR fails, others still checked", "event": "schedule", "listFilesFails": 20,
+     "prs": [{"number": 20, "base": {"ref": "main"}, "head": {"sha": "a", "ref": "a", "repo": {"full_name": "o/r"}}},
+             {"number": 21, "base": {"ref": "main"}, "head": {"sha": "b", "ref": "b", "repo": {"full_name": "o/r"}}}],
+     "files": [{"filename": "vercel.json", "patch": "@@ -1 +1 @@\n+{}", "changes": 1}], "labels": []},
+    {"name": "schedule: pulls.list fails", "event": "schedule", "pullsListFails": True, "files": [], "labels": []},
 ]
 
 fails = []
@@ -441,6 +510,49 @@ def check_workflow_behavior(wf):
     r = res["red removed while still matching"]
     check("unlabeled red: restores it", labels_added(r) == ["risk:red"] and r["threw"] is None, str(labels_added(r)))
     check("unlabeled red: logs the restore", any("Restoring it" in m for _, m in r["logs"]))
+    r = res["red match"]
+    check("workflow_run: labels the PR from the pull_requests payload",
+          all(p["issue_number"] == 7 for n, p in r["calls"] if n == "issues.addLabels"))
+    r = res["vercel.json red path"]
+    check("vercel.json: adds risk:red and removes green", labels_added(r) == ["risk:red"]
+          and labels_removed(r) == ["risk:green"] and r["threw"] is None, f"{labels_added(r)} {r['threw']}")
+    r = res["non-PR ci run (push to main)"]
+    check("non-PR ci run: skipped, no API calls, no error", not r["calls"] and r["threw"] is None, str(r["calls"]))
+    r = res["fork PR, empty pull_requests, found by head sha"]
+    check("fork PR by head sha: labels only that PR",
+          labels_added(r) == ["risk:red"] and r["threw"] is None
+          and all(p["issue_number"] == 12 for n, p in r["calls"] if n.startswith("issues.")), str(r["calls"]))
+    r = res["fork PR, head moved, found by head repo and branch"]
+    check("fork PR by head repo and branch: labels it",
+          labels_added(r) == ["risk:red"] and r["threw"] is None
+          and all(p["issue_number"] == 12 for n, p in r["calls"] if n == "issues.addLabels"), str(r["calls"]))
+    r = res["PR run but no PR resolvable"]
+    check("unresolvable PR run: fails loudly", "no PR could be resolved" in (r["threw"] or ""), r["threw"])
+    check("unresolvable PR run: changes no labels", not labels_added(r) and not labels_removed(r))
+    r = res["PR closed since ci ran"]
+    check("PR closed since ci ran: no error, no label changes",
+          r["threw"] is None and not labels_added(r) and not labels_removed(r), str(r["threw"]))
+    r = res["PR targets another base"]
+    check("PR against another base: skipped", r["threw"] is None and not labels_added(r)
+          and not any(n == "paginate.listFiles" for n, _ in r["calls"]))
+    r = res["fresh PR is closed"]
+    check("fresh PR closed: skipped before listing files", r["threw"] is None and not labels_added(r)
+          and not any(n == "paginate.listFiles" for n, _ in r["calls"]))
+    r = res["schedule: sweeps open PRs against main"]
+    listed = sorted(p["pull_number"] for n, p in r["calls"] if n == "paginate.listFiles")
+    check("schedule: checks every open PR against main, only those", listed == [20, 21], str(listed))
+    check("schedule: red PR gets risk:red, yellow removed, clean PR untouched",
+          [(p["issue_number"], p["labels"]) for n, p in r["calls"] if n == "issues.addLabels"] == [(21, ["risk:red"])]
+          and [(p["issue_number"], p["name"]) for n, p in r["calls"] if n == "issues.removeLabel"]
+          == [(21, "risk:yellow")] and r["threw"] is None, str(r["calls"]))
+    r = res["schedule: one PR fails, others still checked"]
+    adds = [(p["issue_number"], p["labels"]) for n, p in r["calls"] if n == "issues.addLabels"]
+    check("schedule failure: fails closed on the failing PR", (20, ["risk:red"]) in adds and (20, ["hold"]) in adds,
+          str(adds))
+    check("schedule failure: still labels the other PR, then rethrows",
+          (21, ["risk:red"]) in adds and r["threw"] == "listFiles 502 Bad Gateway", f"{adds} {r['threw']}")
+    r = res["schedule: pulls.list fails"]
+    check("schedule: list failure fails the job", r["threw"] == "pulls.list 502", r["threw"])
     check("no scenario ever removes risk:red or hold",
           not any(lab in ("risk:red", "hold") for r in res.values() for lab in labels_removed(r)))
     check("failure logs are sanitized (no raw newlines)",
@@ -525,7 +637,18 @@ def main():
           str(data["extra"]["parts"]))
 
     wf = open(WORKFLOW, encoding="utf-8").read()
-    check("workflow is pull_request_target", re.search(r"^\s+pull_request_target:", wf, re.M) is not None)
+    # pull_request_target is blocked by default on public repos since 2026-12-02; the workflow must use triggers that
+    # run the default-branch definition: workflow_run of ci, plus schedule.
+    on_block = re.search(r"^on:\n((?:[ #].*\n|\n)+)", wf, re.M)
+    on_text = on_block.group(1) if on_block else ""
+    check("workflow triggers on workflow_run of ci and schedule, not pull_request(_target)",
+          re.search(r"^  workflow_run:\n    workflows: \[ci\]\n    types: \[requested, completed\]$", on_text, re.M)
+          and re.search(r"^  schedule:$", on_text, re.M)
+          and not re.search(r"pull_request|workflow_dispatch", on_text), " ".join(on_text.split()))
+    check("no ${{ }} expression reads PR or triggering-run data",
+          not re.search(r"\$\{\{[^}]*(pull_request|workflow_run|head_|inputs)[^}]*\}\}", wf))
+    check("script never downloads or executes PR content",
+          not re.search(r"child_process|exec\(|downloadArtifact|getArchive|getContent|eval\(|\.raw_url|contents_url", wf))
     check("workflow loads risk_match.js from trusted checkout",
           "'trusted-base', '.github', 'scripts', 'risk_match.js'" in wf and "fileReason(f)" in wf)
     steps = workflow_steps(wf)
