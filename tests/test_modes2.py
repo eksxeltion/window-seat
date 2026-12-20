@@ -81,7 +81,7 @@ with sync_playwright() as p:
         out = [json.loads(m["data"]) if isinstance(m["data"], str) else m["data"] for m in pg.evaluate("()=>__mockCast.sent")]
         return [d for d in out if kind is None or d.get("type") == kind]
 
-    tv = {"type": "state", "configured": True, "build": "2026-12-17.47", "videoMode": "live", "musicMode": "chill-rap", "camId": None, "mixId": None, "playingMixId": None, "volume": 60, "interval": 60}
+    tv = {"type": "state", "configured": True, "build": "2026-12-19.54", "videoMode": "live", "musicMode": "chill-rap", "camId": None, "mixId": None, "playingMixId": None, "volume": 60, "interval": 60}
 
     def reply(pg, **patch):
         tv.update(patch)
@@ -113,7 +113,7 @@ with sync_playwright() as p:
     check("casting: the four window tiles", pg.eval_on_selector_all("#remote-modes .tile", "a=>a.map(e=>e.dataset.value)") == ["live", "train", "drive", "fireplace"])
     html = pg.content()
     check("casting: removed strings are gone", "Phone is a remote" not in html and "confirms each tap" not in html)
-    check("casting: TV build line", pg.text_content("#remote-build") == "TV build 2026-12-17.47")
+    check("casting: TV build line", pg.text_content("#remote-build") == "TV build 2026-12-19.54")
     shot(pg, "1-casting-home")
 
     # ---- night drive
@@ -248,6 +248,15 @@ with sync_playwright() as p:
     check("cold start: the saved per-window mix is restored", wait_until(cold, "()=>__windowSeat.state.mixId==='LofiBbbbb02'"), cold.evaluate("()=>__windowSeat.state.mixId"))
     cold.click("#start-btn")
     check("cold start: the player plays it", wait_until(cold, "()=>__yt.music() && __yt.music().getVideoData().video_id==='LofiBbbbb02' && __yt.music().state===1", 15000))
+    # The same with the order pinned (the race that made the check above flaky): the sheet fetch waits until the music
+    # player exists, and the fake's onReady (30 ms) is held to 2.5 s, so the Library always lands in between.
+    lateready = """;(()=>{const st=window.setTimeout;window.setTimeout=(f,ms,...a)=>st(f,ms===30?2500:ms,...a);
+      const f0=window.fetch;window.fetch=(u,...a)=>!String(u).includes('gviz')?f0(u,...a):new Promise((ok)=>{
+        const go=()=>window.__yt&&__yt.music()?ok(f0(u,...a)):st(go,20);go()})})()"""
+    late = page(init=DEC + lateready + ";localStorage.setItem('windowSeat.videoMode','\"train\"');localStorage.setItem('windowSeat.musicByWindow',JSON.stringify({train:{mode:'anime-lofi',id:'LofiBbbbb02'}}))")
+    check("cold start, Library before player ready: the saved mix is restored", wait_until(late, "()=>__windowSeat.state.mixId==='LofiBbbbb02'"), late.evaluate("()=>__windowSeat.state.mixId"))
+    late.click("#start-btn")
+    check("cold start, Library before player ready: the player plays it", wait_until(late, "()=>__yt.music() && __yt.music().getVideoData().video_id==='LofiBbbbb02' && __yt.music().state===1", 15000), late.evaluate("()=>__yt.music() && __yt.music().getVideoData().video_id"))
     fresh = page(init=DEC + ";localStorage.setItem('windowSeat.videoMode','\"fireplace\"')")
     check("cold start: no saved pick plays the window's default genre", wait_until(fresh, "()=>__windowSeat.state.mixId.startsWith('Holy')"), fresh.evaluate("()=>__windowSeat.state.mixId"))
 

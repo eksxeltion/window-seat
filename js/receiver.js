@@ -11,7 +11,7 @@ import { VIDEO_MODES, MUSIC_MODES, videoModeAvailable, videoRows, musicMixes, ef
 import { camLocalTime, placeLine, rotationPool } from "./localtime.js";
 import { initTelemetry, capture, captureError, receiverTelemetryMessage, flushTelemetry, telemetryActive } from "./telemetry.js";
 
-export const BUILD = "2026-12-17.47"; // shown on the TV; bump on every receiver change
+export const BUILD = "2026-12-19.54"; // shown on the TV; bump on every receiver change
 const NAMESPACE = "urn:x-cast:com.windowseat";
 const CAF_URL = "https://www.gstatic.com/cast/sdk/libs/caf_receiver/v3/cast_receiver_framework.js";
 const YT_URL = "https://www.youtube.com/iframe_api";
@@ -124,6 +124,7 @@ let configured = false; // see CONFIGURES and snapshot()
 let modesSeen = false;
 let setUpByTap = false;
 const picker = { open: false, used: false, endAt: 0, timer: 0, tick: 0, closedBy: "" }; // BL-35 first-cast picker (see openPicker)
+let initAccepted = null; // BL-35: the one timed-out push batch a fresh TV applies, see handle()
 const s = {
   camId: null,
   pinned: false,
@@ -204,6 +205,7 @@ function snapshot() {
     pinned: s.pinned,
     // True once any sender set up or changed playback: a new phone session then joins instead of pushing its choices.
     configured,
+    initAccepted, // BL-35: the timed-out batch this TV took (null if none), so a phone that timed out knows if it was its own
     interval: s.interval,
     volume: s.volume,
     muted: s.muted,
@@ -1817,6 +1819,14 @@ function handleCommand(raw, senderId) {
     note("command", { type: "telemetry", on: cmd.on === true });
     receiverTelemetryMessage(cmd, senderId);
     return;
+  }
+  // BL-35: a phone that timed out waiting for this TV's first state pushes its choices stamped with init. The first
+  // command of that batch decides for all of it: a TV already set up skips the whole batch (and replies with its state,
+  // which the phone adopts); a fresh TV applies all of it, even after the batch itself has set configured. Only one
+  // batch is ever accepted, so another phone's batch interleaved with it is skipped without cutting the accepted one short.
+  if (cmd.init) {
+    if (!configured && initAccepted === null) initAccepted = cmd.init;
+    if (cmd.init !== initAccepted) return broadcast();
   }
   note("command", cmd);
   const quiet = cmd.silent === true; // setup messages sent on connect: no on-TV flash

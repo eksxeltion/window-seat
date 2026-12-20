@@ -1,4 +1,4 @@
-"""BL-35 phase 2: the TV picker on a first cast (build 2026-12-17.47).
+"""BL-35 phase 2: the TV picker on a first cast (build 2026-12-19.54).
 a) A cast with nothing picked on the phone: the phone's first modes push carries pickOnTv, the TV shows its picker with
    the remembered window highlighted and a 5, 4, 3, 2, 1 countdown, then lifts it and plays the remembered modes.
 b) A window picked on the phone before casting: no pickOnTv, no picker.
@@ -110,7 +110,7 @@ with sync_playwright() as p:
         pg.evaluate("()=>__mockCast.start()")
         pg.wait_for_timeout(300)
         if configured:
-            pg.evaluate("()=>__mockCast.reply({type:'state',configured:true,build:'2026-12-17.47',videoMode:'fireplace',musicMode:'holiday',camId:'FireAaaaa01',mixId:null,playingMixId:null,volume:60,interval:60})")
+            pg.evaluate("()=>__mockCast.reply({type:'state',configured:true,build:'2026-12-19.54',videoMode:'fireplace',musicMode:'holiday',camId:'FireAaaaa01',mixId:null,playingMixId:null,volume:60,interval:60})")
         else:
             pg.evaluate("()=>__mockCast.reply({type:'state',configured:false})")
         pg.wait_for_selector("#remote:not([hidden])")
@@ -363,7 +363,7 @@ with sync_playwright() as p:
     REMOTE = "async()=>(await import('/js/cast.js')).remoteState().tvPicker"
     ph2 = phone()
     cast(ph2)
-    ph2.evaluate("()=>__mockCast.reply({type:'state',configured:true,build:'2026-12-17.47',videoMode:'train',musicMode:'anime-lofi',camId:'TrainAaaa01',mixId:null,volume:60,interval:60,tvPicker:true})")
+    ph2.evaluate("()=>__mockCast.reply({type:'state',configured:true,build:'2026-12-19.54',videoMode:'train',musicMode:'anime-lofi',camId:'TrainAaaa01',mixId:null,volume:60,interval:60,tvPicker:true})")
     ph2.wait_for_timeout(300)
     check("h: the phone hears the picker is up", ph2.evaluate(REMOTE) is True)
     ph2.evaluate("()=>cast.framework.CastContext.getInstance().endCurrentSession()")
