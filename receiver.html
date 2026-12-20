@@ -10,9 +10,9 @@
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <meta http-equiv="Cache-Control" content="no-cache">
-  <link rel="stylesheet" href="css/receiver.css?v=2026-12-17.45">
+  <link rel="stylesheet" href="css/receiver.css?v=2026-12-19.55">
   <!-- The Cast receiver framework is injected by js/receiver.js (skipped with ?debug=1) so it can never block the page. -->
-  <script type="module" src="js/receiver.js?v=2026-12-17.45"></script>
+  <script type="module" src="js/receiver.js?v=2026-12-19.55"></script>
 </head>
 <body>
   <video id="keepalive" loop muted autoplay playsinline style="position:fixed;width:1px;height:1px;opacity:0;pointer-events:none"></video>
@@ -39,6 +39,18 @@
          sizes="100vw">
   </div>
 
+  <!-- BL-35 first-cast picker: the windows this TV can show, the remembered one highlighted, a 5 second countdown.
+       Every control stays on the phone; js/receiver.js shows it once and lifts it on the countdown or a phone pick. -->
+  <div id="tv-picker" hidden>
+    <div id="tv-picker-inner">
+      <h1 id="tv-picker-head">Choose a window</h1>
+      <div id="tv-picker-tiles"></div>
+      <div id="tv-picker-clock" aria-hidden="true">
+        <svg viewBox="0 0 100 100"><circle class="tvp-track" cx="50" cy="50" r="46"/><circle class="tvp-ring" cx="50" cy="50" r="46"/></svg>
+        <span id="tv-picker-count">5</span>
+      </div>
+    </div>
+  </div>
   <div id="cmd-toast" role="status"></div>
   <div id="paused-pill" role="status" hidden><span>Paused</span><span id="paused-closing"></span></div>
   <div id="safe">

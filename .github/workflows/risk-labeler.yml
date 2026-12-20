@@ -1,23 +1,43 @@
 # Risk labeler
 #
-# Runs on pull_request_target, so the workflow definition always comes from the
-# trusted base / default branch, not from the pull request. It never checks
-# out, downloads, or runs pull request code. It only reads PR metadata and
-# diffs through the GitHub API and applies the risk:red label when sensitive
-# paths or content are touched.
+# Applies the risk:red label when a pull request touches sensitive paths or
+# content. It never checks out, downloads, or runs pull request code. It only
+# reads PR metadata, labels and changed files through the GitHub API, as data.
+#
+# Triggers. pull_request_target was blocked by default on public repositories
+# from December 2, 2026 (GitHub changelog), which made every run end in
+# startup_failure. So this workflow uses only triggers that run the workflow
+# definition from the default branch:
+#   - workflow_run of the ci workflow (types requested and completed). ci runs
+#     on pull_request, so this fires right after each PR push (requested) and
+#     again when ci finishes (completed), including for fork PRs. For
+#     workflow_run, GITHUB_SHA is the last commit on the default branch.
+#   - schedule (hourly): re-check every open PR against main. This replaces
+#     the old labeled / unlabeled triggers (a removed risk:red is restored on
+#     the next sweep, or on the next push) and catches missed events.
+# The PR(s) to label come from the triggering ci run: its pull_requests array,
+# or, when that is empty (fork PRs), the open PR whose head SHA or head
+# repository + branch matches. Only open PRs with base main are labeled.
 #
 # The matching rules live in .github/scripts/risk_match.js so that
 # tests/test_risk_labeler.py exercises the same code. That file is checked out
-# from github.sha, which on pull_request_target is the trusted base / default
+# from github.sha, which for workflow_run and schedule is the trusted default
 # branch commit the workflow itself comes from, never the PR head.
+#
+# Known gap: labeler runs from these triggers record the default branch commit
+# as head_sha, not the PR head SHA, so green-automerge (which looks for a
+# labeler run on the PR head SHA) will not find them and skips those PRs.
 #
 # Stephane merges the PR that adds or changes this workflow himself.
 
 name: Risk labeler
 
 on:
-  pull_request_target:
-    types: [opened, synchronize, reopened, labeled, unlabeled]
+  workflow_run:
+    workflows: [ci]
+    types: [requested, completed]
+  schedule:
+    - cron: '5 * * * *'
 
 permissions:
   contents: read
@@ -27,12 +47,12 @@ permissions:
 jobs:
   label:
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 10
     steps:
       # Trusted ref only. Do not change this to the PR head ref or sha.
       # continue-on-error so a failed checkout still reaches the labeler step,
       # which sees CHECKOUT_OUTCOME != success and fails closed.
-      - name: Check out matching rules from the trusted base ref
+      - name: Check out matching rules from the trusted default branch
         id: trusted
         continue-on-error: true
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -52,14 +72,14 @@ jobs:
             const HOLD = 'hold';
             const DOWNGRADE_LABELS = ['risk:green', 'risk:yellow'];
             const FILE_LIST_CAP = 3000;
+            const BASE_BRANCH = 'main';
 
             const { owner, repo } = context.repo;
-            const pr = context.payload.pull_request;
-            const pull_number = pr.number;
+            const repoFullName = `${owner}/${repo}`;
 
-            // Local log sanitizer for errors, so the failure path does not depend
-            // on the helper. Escapes untrusted text so it cannot inject workflow
-            // commands via logs. Reasons from fileReason are already sanitized.
+            // Local log sanitizer for errors and for untrusted text (branch names come
+            // from PR authors), so the logs cannot be used to inject workflow commands.
+            // Reasons from fileReason are already sanitized.
             const localSanitize = (text) =>
               String(text).replace(/%/g, '%25').replace(/\r/g, '%0D').replace(/\n/g, '%0A');
             const describe = (e) => {
@@ -70,11 +90,112 @@ jobs:
               }
             };
 
-            // Fail closed: any error below (checkout failed, helper missing, API
-            // error or 5xx, ...) adds risk:red, adds hold if that label exists,
-            // then rethrows so the job fails. Nothing here ever removes risk:red
-            // or hold.
-            try {
+            // Which PRs to check. Errors here fail the job loudly; there is no PR yet
+            // to fail closed on.
+            //   workflow_run: the PR(s) behind the triggering ci run. Runs whose event
+            //     is not pull_request (for example pushes to main) are skipped.
+            //   schedule: every open PR against main.
+            const listOpenPrs = () =>
+              github.paginate(github.rest.pulls.list, { owner, repo, state: 'open', per_page: 100 });
+
+            const resolveTargets = async () => {
+              if (context.eventName !== 'workflow_run') {
+                const open = await listOpenPrs();
+                const numbers = open.filter((p) => p.base && p.base.ref === BASE_BRANCH).map((p) => p.number);
+                core.info(`${context.eventName}: checking ${numbers.length} open PR(s) against ${BASE_BRANCH}.`);
+                return numbers;
+              }
+              const run = context.payload.workflow_run;
+              if (!run) throw new Error('workflow_run event without a workflow_run payload');
+              if (run.event !== 'pull_request') {
+                core.info(`Triggering ci run event is ${localSanitize(run.event)}, not pull_request. Nothing to label.`);
+                return [];
+              }
+              // pull_requests lists PRs in this repository whose head matches the run.
+              // GitHub leaves it empty for fork PRs.
+              const fromPayload = (run.pull_requests || [])
+                .filter((p) => p && p.base && p.base.repo && p.base.repo.name === repo && p.base.ref === BASE_BRANCH)
+                .map((p) => p.number);
+              if (fromPayload.length) {
+                core.info(`PR(s) from the ci run payload: ${fromPayload.join(', ')}.`);
+                return fromPayload;
+              }
+              // Fork PRs (or an empty array): find open PRs by head SHA, or by head
+              // repository + branch when the head has moved on since the ci run.
+              const headRepo = run.head_repository && run.head_repository.full_name;
+              const sameHead = (p) => {
+                const h = p.head || {};
+                if (h.sha === run.head_sha) return true;
+                return Boolean(headRepo) && h.repo && h.repo.full_name === headRepo && h.ref === run.head_branch;
+              };
+              const matches = (await listOpenPrs()).filter(sameHead);
+              const toMain = matches.filter((p) => p.base && p.base.ref === BASE_BRANCH).map((p) => p.number);
+              if (toMain.length) {
+                core.info(`PR(s) found by head: ${toMain.join(', ')}.`);
+                return toMain;
+              }
+              if (matches.length) {
+                core.info(`Open PR(s) ${matches.map((p) => p.number).join(', ')} do not target ${BASE_BRANCH}. Skipping.`);
+                return [];
+              }
+              // No open PR. If the PR was closed or merged since ci ran, that is fine.
+              // Otherwise fail loudly instead of silently succeeding.
+              if (headRepo && run.head_branch) {
+                const headOwner = headRepo.split('/')[0];
+                const { data: byHead } = await github.rest.pulls.list({
+                  owner,
+                  repo,
+                  state: 'all',
+                  head: `${headOwner}:${run.head_branch}`,
+                  per_page: 100,
+                });
+                const closed = (byHead || []).filter((p) => p.state !== 'open' && sameHead(p));
+                if (closed.length) {
+                  core.info(`PR(s) ${closed.map((p) => p.number).join(', ')} are no longer open. Nothing to label.`);
+                  return [];
+                }
+              }
+              throw new Error(
+                `ci run ${localSanitize(run.id)} came from a pull_request event but no PR could be resolved ` +
+                  `(head ${localSanitize(headRepo)} ${localSanitize(run.head_branch)} ${localSanitize(run.head_sha)})`,
+              );
+            };
+
+            // Fail closed on one PR: add risk:red, add hold if that label exists. Never
+            // removes risk:red or hold.
+            const failClosed = async (pull_number, err) => {
+              core.error(`Risk labeler failed on PR #${pull_number}, failing closed: ${describe(err)}`);
+              try {
+                await github.rest.issues.addLabels({
+                  owner,
+                  repo,
+                  issue_number: pull_number,
+                  labels: [RED],
+                });
+                core.info(`Added ${RED} after the failure.`);
+              } catch (redErr) {
+                core.error(`Could not add ${RED}: ${describe(redErr)}`);
+              }
+              // addLabels would create a missing label, so only add hold if it
+              // already exists on the repo.
+              try {
+                await github.rest.issues.getLabel({ owner, repo, name: HOLD });
+                await github.rest.issues.addLabels({
+                  owner,
+                  repo,
+                  issue_number: pull_number,
+                  labels: [HOLD],
+                });
+                core.info(`Added ${HOLD} after the failure.`);
+              } catch (holdErr) {
+                core.warning(`Could not add ${HOLD}: ${describe(holdErr)}`);
+              }
+            };
+
+            // Check one PR, fetched fresh from the API. Any error (checkout failed,
+            // helper missing, API error or 5xx, ...) goes to failClosed for this PR and
+            // is rethrown at the end so the job fails.
+            const labelPr = async (pull_number) => {
               if (process.env.CHECKOUT_OUTCOME !== 'success') {
                 throw new Error(`trusted checkout outcome is ${localSanitize(process.env.CHECKOUT_OUTCOME)}`);
               }
@@ -87,21 +208,19 @@ jobs:
                 throw new Error('risk_match.js does not export fileReason');
               }
 
-              // Decide whether the PR matches.
-              let reason = null;
-
-              // Prefer a fresh changed_files count from the API over the event
-              // payload. An API error here goes to the fail-closed handler.
-              let changedFiles =
-                typeof pr.changed_files === 'number' ? pr.changed_files : null;
               const { data: freshPr } = await github.rest.pulls.get({
                 owner,
                 repo,
                 pull_number,
               });
-              if (typeof freshPr.changed_files === 'number') {
-                changedFiles = freshPr.changed_files;
+              if (freshPr.state !== 'open' || !freshPr.base || freshPr.base.ref !== BASE_BRANCH) {
+                core.info(`PR #${pull_number} is not an open PR against ${BASE_BRANCH}. Skipping.`);
+                return;
               }
+
+              // Decide whether the PR matches.
+              let reason = null;
+              const changedFiles = typeof freshPr.changed_files === 'number' ? freshPr.changed_files : null;
 
               // Force red only when the PR is known to exceed the list-files cap.
               if (typeof changedFiles === 'number' && changedFiles > FILE_LIST_CAP) {
@@ -134,21 +253,13 @@ jobs:
               }
 
               if (!reason) {
-                core.info('No sensitive paths or content found. Leaving labels unchanged.');
+                core.info(`PR #${pull_number}: no sensitive paths or content found. Leaving labels unchanged.`);
                 return;
               }
 
-              core.info(`Forcing ${RED}. Reason: ${reason}`);
+              core.info(`PR #${pull_number}: forcing ${RED}. Reason: ${reason}`);
 
-              if (
-                context.payload.action === 'unlabeled' &&
-                context.payload.label &&
-                context.payload.label.name === RED
-              ) {
-                core.info(`${RED} was removed but the PR still matches. Restoring it.`);
-              }
-
-              // Read current labels from the API, not only the event payload.
+              // Read current labels from the API.
               const current = await github.paginate(github.rest.issues.listLabelsOnIssue, {
                 owner,
                 repo,
@@ -158,6 +269,9 @@ jobs:
               const names = new Set(current.map((l) => l.name));
 
               if (!names.has(RED)) {
+                // There are no label events any more, so a missing risk:red on a
+                // matching PR is either new or was removed by someone.
+                core.info(`${RED} is missing but the PR matches. Restoring it if it was removed, adding it otherwise.`);
                 await github.rest.issues.addLabels({
                   owner,
                   repo,
@@ -187,32 +301,16 @@ jobs:
                   }
                 }
               }
-            } catch (err) {
-              core.error(`Risk labeler failed, failing closed: ${describe(err)}`);
+            };
+
+            const targets = await resolveTargets();
+            let firstError = null;
+            for (const pull_number of targets) {
               try {
-                await github.rest.issues.addLabels({
-                  owner,
-                  repo,
-                  issue_number: pull_number,
-                  labels: [RED],
-                });
-                core.info(`Added ${RED} after the failure.`);
-              } catch (redErr) {
-                core.error(`Could not add ${RED}: ${describe(redErr)}`);
+                await labelPr(pull_number);
+              } catch (err) {
+                await failClosed(pull_number, err);
+                if (!firstError) firstError = err;
               }
-              // addLabels would create a missing label, so only add hold if it
-              // already exists on the repo.
-              try {
-                await github.rest.issues.getLabel({ owner, repo, name: HOLD });
-                await github.rest.issues.addLabels({
-                  owner,
-                  repo,
-                  issue_number: pull_number,
-                  labels: [HOLD],
-                });
-                core.info(`Added ${HOLD} after the failure.`);
-              } catch (holdErr) {
-                core.warning(`Could not add ${HOLD}: ${describe(holdErr)}`);
-              }
-              throw err;
             }
+            if (firstError) throw firstError;

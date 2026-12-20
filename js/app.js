@@ -938,7 +938,7 @@ function createMusicPlayer() {
   if (origin) vars.origin = origin;
   clearTimeout(musicReadyTimer);
   musicReadyTimer = setTimeout(onMusicReadyTimeout, MUSIC_READY_MS);
-  const createdWith = state.mixId;
+  const createdWith = state.mixId; // the video the iframe opens with
   musicPlayer = new window.YT.Player("music-player", {
     host: YT_HOST,
     width: "200", // YouTube requires at least 200x200; CSS keeps it hidden behind the cam layer
@@ -956,6 +956,9 @@ function createMusicPlayer() {
           frame.setAttribute("title", "Music player");
         }
         quietly(() => musicPlayer.setPlaybackQuality("tiny"));
+        // The mix may have changed before the player was ready (the Library arriving, a window change), when no cue
+        // could reach it: cue the current one, or Start would play the video the iframe was created with.
+        if (state.mixId && state.mixId !== createdWith) quietly(() => musicPlayer.cueVideoById({ videoId: state.mixId, startSeconds: 0 }));
         applyVolume();
         // The mix can change while the player loads (the Library brings the window's saved music, and rebuildLists
         // cannot cue a player that is not ready): cue the current one so Start plays it, not the creation-time mix.
@@ -1818,7 +1821,12 @@ function applyModeChange(send = true) {
 }
 
 function setVideoMode(value) {
-  if (!videoModeAvailable(value) || windowId() === value) return;
+  if (!videoModeAvailable(value)) return;
+  if (windowId() === value) {
+    // BL-35: the TV's picker is up with this window highlighted: the tap is still the pick, so the TV closes it at once.
+    if (isCasting() && remoteState().tvPicker === true) remoteModes(value, state.musicMode);
+    return;
+  }
   state.videoMode = value;
   state.pinned = false;
   musicTab = null;
@@ -2704,7 +2712,7 @@ function setupCast() {
   }
   if (note) note.textContent = "Tap the Cast button in Chrome and pick your TV. This page then becomes a remote.";
   initCast({
-    getLocal: () => ({ wantVideo: state.videoMode, wantMusic: LIBRARY.length ? windowMusic() : wantedMusic(state.videoMode, state.picks[state.videoMode]?.mode), videoMode: windowId(), musicMode: windowMusic(), includeWebOnly: state.includeWebOnly, camView: state.camView, camId: state.currentCamId, mixId: savedMixFor(windowMusic()) || state.mixId, interval: state.intervalSec, volume: state.volume, muted: state.muted, shuffle: state.shuffle, camIds: tvCamIds(), ...timeRules() }),
+    getLocal: () => ({ wantVideo: state.videoMode, wantMusic: LIBRARY.length ? windowMusic() : wantedMusic(state.videoMode, state.picks[state.videoMode]?.mode), videoMode: windowId(), musicMode: windowMusic(), includeWebOnly: state.includeWebOnly, camView: state.camView, camId: state.currentCamId, mixId: savedMixFor(windowMusic()) || state.mixId, interval: state.intervalSec, volume: state.volume, muted: state.muted, shuffle: state.shuffle, camIds: tvCamIds(), pickedOnPhone, ...timeRules() }),
     onStart: pauseLocalForCast,
     onEnd: resumeAfterCast,
     // Joined a TV another sender set up: the Cams sheet takes the TV's pool and rules, so one toggle sends only that change.
@@ -3162,8 +3170,14 @@ function onKeyDown(e) {
   }
 }
 
+/** BL-35: a window, video, cam or mix the user tapped on this phone in this page's life. A first cast without one lets
+ *  the TV show its own picker (js/receiver.js), with the remembered window highlighted and a short countdown. */
+let pickedOnPhone = false;
+const PICKS = new Set(["video-mode", "play-video", "watch", "play-mix"]);
+
 function handleAction(action, btn) {
   const id = btn?.dataset.id;
+  if (PICKS.has(action)) pickedOnPhone = true;
   switch (action) {
     case "prev":
       return skip(-1);
