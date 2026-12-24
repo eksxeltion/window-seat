@@ -1,7 +1,8 @@
 /* Window Seat Cast receiver. Designed for a 1920x1080 TV; sizes scale with the viewport. The lower third scales with vh
    only (no px floors), so a 1280x720 TV shows it at the same share of the screen as 1080p, about a quarter or less.
    Night overlay tokens from docs/design.md. The video stays untouched: no grade, and no chrome except the lower
-   third (first 10 seconds after a cam loads), the 5 second pin toast, the persistent Paused pill, and the Debug strip.
+   third (first 10 seconds after a cam loads, or on demand from the TV remote), the playback bar the TV remote opens, the
+   5 second pin toast, the persistent Paused pill, and the Debug strip.
    No YouTube chrome ever shows: the cam iframe is overscaled, the paused cam is covered, and an unavailable cam is
    replaced by our own message on the night field. */
 :root {
@@ -28,7 +29,7 @@ html, body { margin: 0; height: 100%; background: var(--color-field); overflow: 
    player's own chrome settings (controls 0, iv_load_policy 3, modestbranding, rel 0), our unavailable message, and the
    pause cover, which receiver.js also raises in Whole picture whenever the cam sits ENDED, PAUSED, CUED or UNSTARTED outside a
    load (lifted on PLAYING), so YouTube's end and pause cards never show; it is untested on a real TV. No pointer events reach the iframe either way. */
-#cam { position: fixed; inset: 0; background: var(--color-field); z-index: 1; overflow: hidden; }
+#cam { position: fixed; inset: 0; background: var(--color-field); z-index: 1; overflow: hidden; pointer-events: none; }
 #cam iframe, #cam-player {
   position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%);
   width: min(100vw, calc(100vh * 16 / 9)); height: min(100vh, calc(100vw * 9 / 16));
@@ -108,6 +109,32 @@ html[data-cam-view="fill"] #cam iframe, html[data-cam-view="fill"] #cam-player {
 /* Brand row, 8px under the mix line: 24px Shade mark plus "Window Seat" 24/32 Jakarta 600, sentence case, overlay-dim. */
 #cap-brand { display: flex; align-items: center; gap: calc(var(--tv-px) * 12); margin-top: calc(var(--tv-px) * 8); font-size: calc(var(--tv-px) * 24); line-height: calc(var(--tv-px) * 32); font-weight: 600; letter-spacing: 0; text-transform: none; color: var(--color-overlay-dim); }
 #cap-brand .cap-mark { height: calc(var(--tv-px) * 24); width: auto; aspect-ratio: 52 / 74; flex: none; display: block; }
+
+/* WS-16 playback bar (TV remote, Up): bottom left of the safe area like the lower third, which rises above it while the bar
+   is open. Clear of the Debug strip (bottom right). The focused control is a solid light pill plus an accent ring. */
+#tv-bar {
+  position: absolute; left: 0; bottom: 0; display: flex; gap: calc(var(--tv-px) * 16); box-sizing: border-box;
+  height: calc(var(--tv-px) * 120); padding: calc(var(--tv-px) * 16); align-items: stretch;
+  border: 1px solid var(--color-overlay-line); border-radius: calc(var(--tv-px) * 60); background: var(--color-overlay-strong);
+  transition: opacity 300ms var(--ease-emphasized-decel), transform 300ms var(--ease-emphasized-decel);
+}
+#tv-bar.quiet { opacity: 0; visibility: hidden; transform: translateY(calc(var(--tv-px) * 16)); transition: opacity 400ms var(--ease-standard), visibility 0s linear 400ms, transform 0s linear 400ms; }
+.tvb-btn {
+  display: flex; align-items: center; justify-content: center; gap: calc(var(--tv-px) * 14); box-sizing: border-box;
+  min-width: calc(var(--tv-px) * 208); padding: 0 calc(var(--tv-px) * 32); border-radius: calc(var(--tv-px) * 44);
+  font-size: calc(var(--tv-px) * 32); line-height: 1.25; font-weight: 600; color: var(--color-overlay-ink);
+}
+.tvb-btn svg { width: calc(var(--tv-px) * 40); height: calc(var(--tv-px) * 40); fill: currentColor; flex: none; }
+.tvb-btn.on {
+  background: var(--color-overlay-ink); color: var(--color-field);
+  outline: calc(var(--tv-px) * 4) solid var(--color-accent-night); outline-offset: calc(var(--tv-px) * 4);
+}
+#tv-bar.paused .tvb-pause, #tv-bar:not(.paused) .tvb-play { display: none; }
+html.tvb-open #caption { bottom: calc(var(--tv-px) * 144); }
+@media (prefers-reduced-motion: reduce) {
+  #tv-bar, #tv-bar.quiet { transform: none; }
+  #tv-bar { transition: opacity 150ms var(--ease-standard); }
+}
 
 /* Music: kept in the DOM at 356x200 (above YouTube's 200x200 minimum) so it keeps playing, but hidden
    behind the opaque cam layer and fully transparent. No display:none or visibility:hidden on purpose. */

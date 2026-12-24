@@ -11,7 +11,7 @@ import { VIDEO_MODES, MUSIC_MODES, videoModeAvailable, videoRows, musicMixes, ef
 import { camLocalTime, placeLine, rotationPool } from "./localtime.js";
 import { initTelemetry, capture, captureError, receiverTelemetryMessage, flushTelemetry, telemetryActive } from "./telemetry.js";
 
-export const BUILD = "2026-12-19.56"; // shown on the TV; bump on every receiver change
+export const BUILD = "2026-12-24.58"; // shown on the TV; bump on every receiver change
 const NAMESPACE = "urn:x-cast:com.windowseat";
 const CAF_URL = "https://www.gstatic.com/cast/sdk/libs/caf_receiver/v3/cast_receiver_framework.js";
 const YT_URL = "https://www.youtube.com/iframe_api";
@@ -233,7 +233,7 @@ function snapshot() {
 /* ---------------------------------------------------------------- on-TV debug strip */
 
 // cafError is its own field: later errors (broadcast, handle, sheet) never overwrite the CAF start failure.
-const dbg = { caf: "loading", appId: "?", cafError: "", listener: "no", readyNs: "?", rx: 0, tx: 0, appState: "-", senders: 0, lastIn: "none", lastOut: "none", error: "" };
+const dbg = { caf: "loading", appId: "?", cafError: "", listener: "no", readyNs: "?", rx: 0, tx: 0, appState: "-", senders: 0, lastIn: "none", lastOut: "none", lastKey: "", error: "" };
 let injected = false; // test hook: a mocked context stands in for CAF
 let cafStarted = false; // context.start() returned without throwing (or a test injected a context)
 let stripOn = STRIP_FORCED; // hidden by default: Debug mode on the phone turns it on
@@ -273,6 +273,7 @@ function renderStrip() {
     `cam ${s.camId || "-"} | mix ${s.mixId || "-"} | music: rebuilt ${musicStats.rebuilds} x, gap ${(musicStats.lastGapMs / 1000).toFixed(1)}s | pause timer ${pauseText()}${PAUSE_OVERRIDE ? ` | override warn ${mmss(pt.warnMs)} end ${mmss(pt.endMs)}` : ""}`,
   ];
   if (ev) lines.push(`ev ${ev.t} ${ev.text}${ev.n ? ` x${ev.n}` : ""}`);
+  if (dbg.lastKey) lines.push(`key ${dbg.lastKey}`);
   if (dbg.error) lines.push(`error: ${dbg.error}`);
   el.textContent = lines.join("\n");
   el.classList.toggle("has-error", !!(dbg.error || dbg.cafError));
@@ -337,7 +338,8 @@ function flash(text, ms = FLASH_MS) {
 
 /* Lower third: cam name, then "{city}, {country}" and the local time in accent-night after a 24px gap (time only
    with a valid IANA timezone; the gap is CSS, and a plain space keeps the text readable). No type tag, no channel.
-   It shows for 10 seconds after a cam is committed, then fades; the quiet TV is video only. */
+   It shows for 10 seconds after a cam is committed, then fades; the quiet TV is video only. The TV remote brings it back
+   on demand (see the TV remote section). */
 let lowerThirdTimer = 0;
 function setCaption(cam) {
   $("cap-title").textContent = cam.title;
@@ -354,16 +356,20 @@ function setCaption(cam) {
     meta.append(" ", t);
   }
 }
-function showLowerThird() {
+function showLowerThird(ms = LOWER_THIRD_MS) {
   const el = $("caption");
   if (!el) return;
   clearTimeout(lowerThirdTimer);
   el.classList.remove("quiet");
   el.removeAttribute("aria-hidden");
-  lowerThirdTimer = setTimeout(() => {
-    el.classList.add("quiet");
-    el.setAttribute("aria-hidden", "true");
-  }, LOWER_THIRD_MS);
+  lowerThirdTimer = setTimeout(hideLowerThird, ms);
+}
+function hideLowerThird() {
+  clearTimeout(lowerThirdTimer);
+  const el = $("caption");
+  if (!el) return;
+  el.classList.add("quiet");
+  el.setAttribute("aria-hidden", "true");
 }
 
 /* Persistent "Paused" pill while the feed is paused, so a frozen frame never looks like a crash. */
@@ -622,12 +628,7 @@ function showLoading(on) {
   const el = $("loading");
   if (on) {
     // The previous cam's lower third sits above the card (same z-index, later in the DOM): fade it out now.
-    clearTimeout(lowerThirdTimer);
-    const cap = $("caption");
-    if (cap) {
-      cap.classList.add("quiet");
-      cap.setAttribute("aria-hidden", "true");
-    }
+    hideLowerThird();
   }
   if (el) el.hidden = !on;
 }
@@ -918,6 +919,7 @@ function commitPending() {
   }
   setCaption(cam);
   showLowerThird();
+  keepFocus();
   fadeTo(false);
   if (!s.paused) setPauseCover(false);
   hideSplash();
@@ -1218,6 +1220,7 @@ function createCamPlayer() {
     events: {
       onReady: () => {
         camReady = true;
+        keepFocus();
         camMute();
         const list = pool();
         const wanted = wantedCam && castableById(wantedCam) && wantedFitsMode(wantedCam) ? wantedCam : null;
@@ -1274,7 +1277,8 @@ let lostWatch = null; // cam_lost_after_music
 function showMixTitle() {
   const mix = mixById(s.mixId);
   $("music-title").textContent = mix ? mix.en : "";
-  $("cap-music").textContent = mix ? `Now playing: ${mix.en}` : "";
+  const lead = s.paused ? "Music paused" : s.muted || s.volume === 0 ? "Music muted" : "Now playing";
+  $("cap-music").textContent = mix ? `${lead}: ${mix.en}` : "";
 }
 
 function playMix(id) {
@@ -1531,6 +1535,7 @@ function createMusicPlayer(plan) {
         onReady: () => {
           if (!mine()) return;
           musicReady = true;
+          keepFocus();
           onMusicReady(plan);
         },
         onStateChange: (e) => {
@@ -1713,6 +1718,7 @@ function setVolume(v) {
   if (s.volume > 0) s.muted = false;
   cancelFadeIn(); // a phone volume change wins over a running fade-in
   applyAudio();
+  showMixTitle();
   note("volume", { value: s.volume });
 }
 
@@ -1779,6 +1785,8 @@ function setPaused(on, { music = true } = {}) {
   if (s.paused) startPauseTimer("pause");
   else cancelPauseTimer("resume");
   showPausedPill(s.paused);
+  showMixTitle(); // the lower third says "Music paused" while paused
+  renderBar();
   note("pause", { value: s.paused });
   return true;
 }
@@ -1910,6 +1918,7 @@ function handleCommand(raw, senderId) {
       s.muted = !!cmd.value;
       cancelFadeIn();
       applyAudio();
+      showMixTitle();
       if (!quiet) flash(s.muted ? "Music muted" : `Music on, volume ${s.volume}`);
       break;
     case "pause":
@@ -2053,6 +2062,7 @@ function renderPicker() {
 function openPicker() {
   const root = $("tv-picker");
   if (!root) return;
+  closeBar(); // WS-16: the TV remote's playback bar never sits under the picker
   picker.used = true;
   picker.open = true;
   picker.closedBy = "";
@@ -2089,6 +2099,159 @@ function closePicker(reason, announce = true) {
   castEvent(`picker ${reason}`);
   if (announce) broadcast(); // the phone hears the picker is gone (the timeout has no command of its own)
 }
+
+/* ---------------------------------------------------------------- TV remote (WS-16) */
+
+// The TV's own remote reaches this page as keydown events. Every action goes through handle() as the same command the
+// phone sends, so the phone hears the result in the usual state broadcast.
+//   Bar closed: Left/Right = previous/next cam, OK = play/pause, Up = playback bar, Down = info card (the lower third).
+//   Bar open:   Left/Right = move, OK = press, Down/Back = close. Media keys always act directly.
+// Back with nothing of ours on screen is left alone, so it still leaves the app. While the first-cast picker is up every
+// key is ignored (and logged): next/prev would close it, and the bar or card would sit on top of it.
+const BAR_MS = 7000; // the playback bar closes this long after the last key
+const CARD_MS = 7000; // the info card, when asked for from the remote
+const KEY_TWIN_MS = 60; // the same key from the other listener within this time is the same press
+const KEYS = new Map([
+  ["ArrowUp", "up"], ["ArrowDown", "down"], ["ArrowLeft", "left"], ["ArrowRight", "right"],
+  ["Enter", "ok"], ["NumpadEnter", "ok"],
+  ["BrowserBack", "back"], ["GoBack", "back"], ["Escape", "back"], ["Backspace", "back"],
+  ["MediaPlayPause", "toggle"], ["MediaPlay", "play"], ["MediaPause", "pause"],
+  ["MediaTrackNext", "next"], ["MediaTrackPrevious", "prev"],
+]);
+// Some TVs report key "Unidentified" (or none) with only the older keyCode.
+const KEY_CODES = new Map([
+  [38, "up"], [40, "down"], [37, "left"], [39, "right"], [13, "ok"], [166, "back"], [27, "back"], [8, "back"],
+  [179, "toggle"], [250, "play"], [176, "next"], [177, "prev"],
+]);
+const BAR_ACTS = ["prev", "toggle", "next"];
+const bar = { open: false, focus: 1, timer: 0 };
+
+/* The YouTube iframes must never hold the focus: a focused iframe swallows the remote's keys. */
+function keepFocus() {
+  quietly(() => document.querySelectorAll("#cam iframe, #music iframe").forEach((f) => f.setAttribute("tabindex", "-1")));
+  quietly(() => document.activeElement && document.activeElement.tagName === "IFRAME" && document.activeElement.blur());
+  quietly(() => window.focus());
+}
+
+function renderBar() {
+  const el = $("tv-bar");
+  el.classList.toggle("quiet", !bar.open);
+  el.classList.toggle("paused", s.paused);
+  if (bar.open) el.removeAttribute("aria-hidden");
+  else el.setAttribute("aria-hidden", "true");
+  $("tvb-toggle").textContent = s.paused ? "Play" : "Pause";
+  el.querySelectorAll(".tvb-btn").forEach((b) => b.classList.toggle("on", b.dataset.act === BAR_ACTS[bar.focus]));
+  document.documentElement.classList.toggle("tvb-open", bar.open); // the lower third rises above the bar
+}
+/** Open the bar, or keep it open for another BAR_MS. */
+function touchBar() {
+  if (!bar.open) bar.focus = 1; // Play/Pause
+  bar.open = true;
+  clearTimeout(bar.timer);
+  bar.timer = setTimeout(closeBar, BAR_MS);
+  renderBar();
+}
+function closeBar() {
+  if (!bar.open) return;
+  clearTimeout(bar.timer);
+  bar.open = false;
+  renderBar();
+}
+
+const cardShown = () => !$("caption").classList.contains("quiet");
+/** The lower third on demand, with the text as of now. False when there is no cam to name yet (launch). */
+function showCard() {
+  const cam = s.camId && camById(pending ? pending.camId : s.camId); // a cam still opening is the one to name
+  if (!cam) return false;
+  setCaption(cam);
+  showMixTitle();
+  showLowerThird(CARD_MS);
+  return true;
+}
+
+/** Runs one mapped key. Returns { used, did }: used = ours (the browser default is prevented), did = text for the log. */
+function remoteAction(name) {
+  if (picker.open) return { used: false, did: "ignored: picker open" };
+  const act = (a) => {
+    if ((a === "play" && !s.paused) || (a === "pause" && s.paused)) return `ignored: already ${s.paused ? "paused" : "playing"}`;
+    if (a === "next" || a === "prev") {
+      handle({ type: a });
+      return a === "next" ? "next cam" : "previous cam";
+    }
+    handle({ type: "pause", value: !s.paused });
+    return s.paused ? "pause" : "play";
+  };
+  const direct = !["up", "down", "left", "right", "ok", "back"].includes(name);
+  if (bar.open) {
+    if (name === "down" || name === "back") {
+      closeBar();
+      return { used: true, did: "bar closed" };
+    }
+    if (name === "left" || name === "right") bar.focus = Math.min(BAR_ACTS.length - 1, Math.max(0, bar.focus + (name === "left" ? -1 : 1)));
+    touchBar();
+    if (name === "ok") return { used: true, did: `bar: ${act(BAR_ACTS[bar.focus])}` };
+    return { used: true, did: direct ? act(name) : `bar: on ${BAR_ACTS[bar.focus]}` };
+  }
+  if (direct) return { used: true, did: act(name) };
+  if (name === "left") return { used: true, did: act("prev") };
+  if (name === "right") return { used: true, did: act("next") };
+  if (name === "ok") return { used: true, did: act("toggle") };
+  if (name === "up") {
+    touchBar();
+    return { used: true, did: "bar opened" };
+  }
+  if (cardShown()) {
+    hideLowerThird(); // Down or Back
+    return { used: true, did: "card hidden" };
+  }
+  if (name === "back") return { used: false, did: "ignored: nothing to close, left to the TV" };
+  return { used: true, did: showCard() ? "card shown" : "ignored: no cam yet" };
+}
+
+const seenKeys = new WeakSet();
+let lastPress = null; // { name, source, at, used } of the last press, for its twin and its auto-repeats
+function onRemoteKey(e) {
+  if (seenKeys.has(e)) return; // the same event passing the second listener
+  seenKeys.add(e);
+  const name = KEYS.get(e.key) || KEYS.get(e.code) || KEY_CODES.get(e.keyCode);
+  const label = `${e.key || "?"}/${e.code || "-"}/${e.keyCode || 0}`;
+  const source = touchLayer && e.composedPath().includes(touchLayer) ? "layer" : "page";
+  const now = performance.now();
+  const same = !!name && !!lastPress && lastPress.name === name;
+  if (same && lastPress.source !== source && now - lastPress.at < KEY_TWIN_MS) {
+    // A separate event for the same press, sent to the other listener.
+    if (lastPress.used) e.preventDefault();
+    note("key", { key: e.key, code: e.code, did: "ignored: duplicate" });
+    return;
+  }
+  let result;
+  // A held key acts once; its repeats follow the first press, so holding Back to close the bar does not also leave the app.
+  if (e.repeat) result = { used: same && lastPress.used, did: "ignored: held" };
+  else if (!name) result = { used: false, did: "ignored: not mapped" };
+  else result = remoteAction(name);
+  if (name) lastPress = { name, source, at: now, used: result.used };
+  if (result.used) e.preventDefault();
+  note("key", { key: e.key, code: e.code, keyCode: e.keyCode, did: result.did });
+  castEvent(`key ${label}: ${result.did}`);
+  setDbg({ lastKey: `${label}: ${result.did}` }); // its own strip line: the next Cast event does not replace it
+}
+document.addEventListener("keydown", onRemoteKey, true); // capture: seen even if something below stops it
+window.addEventListener("blur", () => setTimeout(() => document.activeElement && document.activeElement.tagName === "IFRAME" && keepFocus(), 0));
+
+/* The Cast framework may put its touch-controls layer over the page, and that layer can take the keys. It appears some
+   time after the framework starts, so look for it for a while. */
+let touchLayer = null;
+function watchTouchLayer(tries = 20) {
+  const layer = quietly(() => document.querySelector("touch-controls").shadowRoot.querySelector(".touch-layer"));
+  if (layer && layer !== touchLayer) {
+    touchLayer = layer;
+    layer.addEventListener("keydown", onRemoteKey);
+    castEvent("touch layer: keys on");
+  }
+  if (!layer && tries > 0) setTimeout(() => watchTouchLayer(tries - 1), 1000);
+}
+if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", () => watchTouchLayer());
+else watchTouchLayer();
 
 /* ---------------------------------------------------------------- keep alive (Cast) */
 
@@ -2264,6 +2427,7 @@ function startCast() {
     cafStarted = true;
     // Same synchronous block as start(): no message can arrive before the listener exists.
     context.addCustomMessageListener(NAMESPACE, onCustomMessage);
+    watchTouchLayer();
     setDbg({ listener: dbg.caf === "ready" ? "ready" : "registered" });
     if (dbg.caf === "starting") setDbg({ caf: "started (waiting for ready)" });
     setTimeout(() => {
@@ -2440,6 +2604,8 @@ Object.defineProperty(window, "__receiverDebug", {
       const on = document.querySelector("#tv-picker .tvp-tile.on");
       return { open: picker.open, used: picker.used, visible: !!$("tv-picker") && !$("tv-picker").hidden, count: picker.open ? pickerCount() : null, shown: ($("tv-picker-count") || {}).textContent || "", highlighted: on ? on.dataset.value : null, windows: Array.from(document.querySelectorAll("#tv-picker .tvp-tile")).map((e) => e.dataset.value), closedBy: picker.closedBy };
     },
+    // WS-16 TV remote: the playback bar, its focused control, and whether the lower third (info card) is on screen.
+    get remote() { return { bar: bar.open, focus: BAR_ACTS[bar.focus], card: cardShown() }; },
     get pauseCover() { return !!($("pause-cover") && $("pause-cover").classList.contains("on")); },
   },
 });
