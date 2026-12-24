@@ -130,7 +130,7 @@ const s = {
   pinned: false,
   interval: 60,
   mixId: MIXES[0].id,
-  volume: 60,
+  volume: 25, // the TV's own default; the phone's local default stays 60
   muted: false,
   paused: false, // the whole feed (cam and music) is paused; independent of pinned
   shuffle: true, // the phone's session-only Shuffle: when a mix ends, pick a random other one (else list order)

@@ -21,7 +21,7 @@ const quietly = (fn) => {
 
 let session = null;
 let attempt = null; // telemetry: the Cast tap in progress { id, at, done }
-let remote = { camId: null, camTitle: "", mixId: null, mixTitle: "", pinned: false, interval: 60, volume: 60, muted: false, paused: false, shuffle: true, pauseWarning: false };
+let remote = { camId: null, camTitle: "", mixId: null, mixTitle: "", pinned: false, interval: 60, volume: 25, muted: false, paused: false, shuffle: true, pauseWarning: false };
 let lastReplyAt = 0; // last state message from the TV
 // The window and music of a set-up TV (its reports, or this phone's own switch): the remote renders from these, never
 // from saved prefs. Empty until the TV is known to be set up.
@@ -175,7 +175,7 @@ function act(cmd, patch) {
     renderRemote();
   }
   // A new session still asking the TV whether to join or push: hold the tap until that is settled, so the push that
-  // may follow cannot undo it (a volume tap reaching a fresh TV before its reply, then the phone's old volume).
+  // may follow cannot undo it (a volume tap reaching a fresh TV before its reply, then the push's volume).
   if (session && session.__wsProbe) return void (session.__wsHeld = [...(session.__wsHeld || []), cmd]);
   send(cmd);
 }
@@ -195,14 +195,10 @@ function runCmd(name) {
       return act({ type: "interval", value: 60 }, { interval: 60 });
     case "interval":
       return runCmd(remote.interval === 30 ? "i60" : "i30");
-    case "vol-down": {
-      const v = Math.max(0, remote.volume - 10);
-      return act({ type: "volume", value: v }, { volume: v, muted: v === 0 ? remote.muted : false });
-    }
-    case "vol-up": {
-      const v = Math.min(100, remote.volume + 10);
-      return act({ type: "volume", value: v }, { volume: v, muted: false });
-    }
+    case "vol-down":
+      return setTvVolume(Math.max(0, remote.volume - 10));
+    case "vol-up":
+      return setTvVolume(Math.min(100, remote.volume + 10));
     case "mute":
       return act({ type: "mute", value: !remote.muted }, { muted: !remote.muted });
     // Pause is the whole feed on the TV: the cam and the music. The receiver still accepts the older playMusic.
@@ -259,7 +255,7 @@ function buildRemote() {
         <p id="remote-pause-warn-text">${PAUSE_WARNING}</p>
         <button class="btn" type="button" data-cmd="keep-paused" id="remote-keep-paused">Keep paused</button>
       </div>
-      <label class="remote-music">${icon("i-music")}<input id="remote-volume" type="range" min="0" max="100" step="5" value="60" aria-label="Music volume"></label>
+      <label class="remote-music">${icon("i-music")}<input id="remote-volume" type="range" min="0" max="100" step="5" value="25" aria-label="Music volume"></label>
       <div class="modes" id="remote-modes" hidden></div>
       <div class="remote-menus">
         <button class="remote-menu remote-menu-cams" type="button" data-action="open-cams" id="remote-list-btn" aria-haspopup="dialog"><span class="remote-menu-title" id="remote-list-title">Cams</span><span class="remote-menu-sub" id="remote-cams-count"></span></button>
@@ -328,7 +324,14 @@ export function remoteMix(id, title) {
 export function remoteVolume(v) {
   const n = Math.min(100, Math.max(0, Math.round(Number(v))));
   if (!Number.isFinite(n)) return;
-  act({ type: "volume", value: n }, { volume: n, muted: n === 0 ? remote.muted : false });
+  setTvVolume(n);
+}
+
+/* The user set the TV's volume (slider, buttons or keys): the phone keeps it for the next fresh cast, apart from its
+   own local volume. Not while still connecting: that tap never reaches a TV. */
+function setTvVolume(v) {
+  if (session) hooks.onTvVolume(v);
+  act({ type: "volume", value: v }, { volume: v, muted: v === 0 ? remote.muted : false });
 }
 
 /** What the TV reports (or the phone just asked for): read only, for the Mix and Cams sheets while casting. */
@@ -454,7 +457,7 @@ function renderRemote() {
   ui.pinnedNote.hidden = !remote.pinned;
   ui.play.querySelector("use").setAttribute("href", remote.paused ? "#i-play" : "#i-pause");
   ui.play.lastElementChild.textContent = remote.paused ? "Play" : "Pause";
-  const vol = Number.isFinite(Number(remote.volume)) ? Math.min(100, Math.max(0, Math.round(Number(remote.volume)))) : 60;
+  const vol = Number.isFinite(Number(remote.volume)) ? Math.min(100, Math.max(0, Math.round(Number(remote.volume)))) : 25;
   if (!ui.volumeDragging) ui.volume.value = String(vol);
   ui.volume.style.setProperty("--vol", `${ui.volume.value}%`);
   ui.hairline.hidden = !remote.paused;
@@ -538,6 +541,7 @@ function settleInit(s, joined) {
 /* Remote mode first, unconditionally: stop local playback and show the remote,
    before anything that talks to the TV (which may fail or never answer). */
 function enterRemote(status) {
+  if (!remoteOn) quietly(() => { remote = { ...remote, volume: hooks.getLocal().tvVolume }; }); // until the TV reports its own
   remoteOn = true;
   document.body.classList.add("casting");
   ui.root.hidden = false;
@@ -887,7 +891,7 @@ function pushChoicesNow(timedOut) {
   const local = hooks.getLocal();
   const mix = MIXES.find((m) => m.id === local.mixId);
   confirmed = { camId: null, mixId: null, failed: [] };
-  remote = { ...remote, interval: local.interval, volume: local.volume, muted: !!local.muted, mixId: local.mixId, mixTitle: mix ? mix.en : "", pinned: false, paused: false, shuffle: local.shuffle !== false };
+  remote = { ...remote, interval: local.interval, volume: local.tvVolume, muted: !!local.muted, mixId: local.mixId, mixTitle: mix ? mix.en : "", pinned: false, paused: false, shuffle: local.shuffle !== false };
   renderRemote();
   const quiet = { silent: true };
   sendConfigToTv(); // first, so the cam filter and picks below refer to the same list on the TV
@@ -901,7 +905,7 @@ function pushChoicesNow(timedOut) {
   if (local.camId && CAMS.some((c) => c.id === local.camId && c.castable !== false)) send({ type: "cam", id: local.camId, silent: true }, quiet);
   send({ type: "pin", value: false, silent: true }, quiet);
   send({ type: "interval", value: local.interval, silent: true }, quiet);
-  send({ type: "volume", value: local.volume, silent: true }, quiet);
+  send({ type: "volume", value: local.tvVolume, silent: true }, quiet);
   send({ type: "mute", value: !!local.muted, silent: true }, quiet);
   send({ type: "shuffle", value: local.shuffle !== false, silent: true }, quiet); // before mix: the TV knows what comes next
   send({ type: "mix", id: local.mixId, silent: true }, quiet);
@@ -1136,7 +1140,7 @@ function initFramework() {
   syncRemoteMode("init");
 }
 
-/** hooks: { getLocal() -> {camId, mixId, interval, volume}, onStart(), onEnd() } */
+/** hooks: { getLocal() -> {camId, mixId, interval, tvVolume}, onTvVolume(v), onStart(), onEnd() } */
 export function initCast(h) {
   if (!castConfigured) return; // placeholder App ID: no SDK, no button, nothing to break
   hooks = h;

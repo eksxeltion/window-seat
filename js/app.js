@@ -113,6 +113,7 @@ const storedLite = store.get("lite", null); // null: the user never chose
 const savedInterval = store.get("interval", 60);
 const savedMix = store.get("mix", null);
 const savedVolume = Number(store.get("volume", 60));
+const savedTvVolume = Number(store.get("tvVolume", 25));
 store.remove("shuffle"); // Shuffle is session-only now (on at every load); drop the value older builds stored
 
 /** A weighted random mix from the list (prioritized mixes count twice), never `avoidId` when there is another one. */
@@ -148,6 +149,7 @@ const state = {
   // Shuffle is on at every load, so the first mix is a random one (not the last one played), from its beginning.
   mixId: randomMixId(savedMix),
   volume: Number.isFinite(savedVolume) ? Math.min(100, Math.max(0, Math.round(savedVolume))) : 60,
+  tvVolume: Number.isFinite(savedTvVolume) ? Math.min(100, Math.max(0, Math.round(savedTvVolume))) : 25, // a fresh cast starts here; never mixed with the local volume
   muted: store.get("muted", false) === true,
   shuffle: true, // session-only, like Debug mode: on at every load, never stored
   musicWantsPlay: true,
@@ -2792,7 +2794,11 @@ function setupCast() {
   }
   if (note) note.textContent = "Tap the Cast button in Chrome and pick your TV. This page then becomes a remote.";
   initCast({
-    getLocal: () => ({ wantVideo: state.videoMode, wantMusic: LIBRARY.length ? windowMusic() : wantedMusic(state.videoMode, state.picks[state.videoMode]?.mode), videoMode: windowId(), musicMode: windowMusic(), includeWebOnly: state.includeWebOnly, camView: state.camView, camId: state.currentCamId, mixId: savedMixFor(windowMusic()) || state.mixId, interval: state.intervalSec, volume: state.volume, muted: state.muted, shuffle: state.shuffle, camIds: tvCamIds(), pickedOnPhone, ...timeRules() }),
+    getLocal: () => ({ wantVideo: state.videoMode, wantMusic: LIBRARY.length ? windowMusic() : wantedMusic(state.videoMode, state.picks[state.videoMode]?.mode), videoMode: windowId(), musicMode: windowMusic(), includeWebOnly: state.includeWebOnly, camView: state.camView, camId: state.currentCamId, mixId: savedMixFor(windowMusic()) || state.mixId, interval: state.intervalSec, tvVolume: state.tvVolume, muted: state.muted, shuffle: state.shuffle, camIds: tvCamIds(), pickedOnPhone, ...timeRules() }),
+    onTvVolume: (v) => {
+      state.tvVolume = v;
+      store.set("tvVolume", v);
+    },
     onStart: pauseLocalForCast,
     onEnd: resumeAfterCast,
     // Joined a TV another sender set up: the Cams sheet takes the TV's pool and rules, so one toggle sends only that change.
