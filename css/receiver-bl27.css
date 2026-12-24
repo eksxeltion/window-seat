@@ -1,0 +1,40 @@
+/* BL-27 experiment receiver (receiver-bl27.html). Not used by the production receiver.
+   Layout: the cam player gets the left 60% (minus the music box height), the music box sits under it, the strip gets
+   the right column. Nothing is drawn over a player. */
+html, body { margin: 0; height: 100%; background: #000; overflow: hidden; color: #fff; }
+#cam { position: fixed; left: 0; top: 0; width: 60vw; height: calc(100vh - 206px); min-height: 225px; z-index: 1; }
+#cam > div, #cam iframe { width: 100%; height: 100%; border: 0; display: block; }
+#music { position: fixed; left: 0; bottom: 0; width: 356px; height: 200px; z-index: 1; }
+#music iframe { border: 0; width: 100%; height: 100%; }
+/* Round 2 music styles. prodhidden = production's #music (css/receiver.css) exactly: fixed 0,0, z-index 0 behind the cam,
+   356x200, opacity 0, no pointer events. offscreen = 200x200 (the YouTube minimum) parked at left -400px. */
+body.s2 #cam { height: 100vh; }
+#music.m-prodhidden { left: 0; top: 0; bottom: auto; z-index: 0; width: 356px; height: 200px; opacity: 0; pointer-events: none; }
+#music.m-offscreen { left: -400px; top: 0; bottom: auto; z-index: 0; width: 200px; height: 200px; pointer-events: none; }
+#music.m-visible { left: 0; bottom: 0; width: 356px; height: 200px; }
+#bl-strip {
+  position: fixed; left: 61vw; top: 0; width: 38vw; height: 100vh; z-index: 2; box-sizing: border-box;
+  padding: 3vh 0.8vw; background: #080c12; overflow: hidden;
+  font: max(18px, 1.3vw)/1.35 ui-monospace, "Roboto Mono", "DejaVu Sans Mono", monospace;
+  white-space: pre-line; overflow-wrap: anywhere; pointer-events: none;
+}
+#bl-verdict { font-size: 1.6em; font-weight: 700; letter-spacing: 0.02em; margin-bottom: 0.4em; }
+#bl-verdict.v-playing { color: #7ee08a; }
+#bl-verdict.v-stall, #bl-verdict.v-error { color: #ff7a7a; }
+#bl-verdict.v-loading, #bl-verdict.v-starting, #bl-verdict.v-other { color: #ffd27a; }
+
+/* Summary grid (after the last slot): the player column shrinks and the grid takes the rest; still no overlap. */
+body.summary #cam { width: 24vw; }
+body.summary #music { display: none; }
+#bl-strip.summary { left: 25vw; width: 74vw; padding: 2vh 0.8vw; white-space: normal; }
+#bl-summary { font-size: max(18px, 1.35vw); line-height: 1.25; }
+#bl-summary[hidden] { display: none; }
+#bl-legend { margin-top: 0.6em; font-size: 0.85em; color: #8aa0b8; }
+#bl-sum-head { font-size: 1.15em; font-weight: 700; margin-bottom: 0.5em; color: #ffd27a; }
+#bl-summary table { border-collapse: collapse; width: 100%; }
+#bl-summary th { text-align: left; color: #8aa0b8; font-weight: 600; padding: 0.1em 0.5em 0.3em 0; }
+#bl-summary td { padding: 0.25em 0.5em 0.25em 0; border-top: 1px solid #1c2733; white-space: pre-line; vertical-align: top; font-weight: 600; }
+#bl-summary td.c-p { color: #7ee08a; }
+#bl-summary td.c-s, #bl-summary td.c-e { color: #ff7a7a; }
+#bl-summary td.c-l { color: #ffb066; }
+#bl-summary td.c-o { color: #ffd27a; }
