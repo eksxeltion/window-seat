@@ -616,6 +616,7 @@ function showUnavailable(on, text = UNAVAILABLE_TEXT) {
   if (on) {
     $("unavailable-msg").textContent = text;
     hideSplash(); // first-cam failures must not stay under the launch splash
+    hideLowerThird(); // no cam is on screen, so no caption may name one
   }
   el.hidden = !on;
 }
@@ -1273,12 +1274,22 @@ let musicEver = false; // a music player was created at least once
 const musicStats = { rebuilds: 0, lastGapMs: 0 };
 let camCycle = null; // { camId, loadAt, playedAt } of the cam load in flight or on screen
 let lostWatch = null; // cam_lost_after_music
+let musicDown = false; // every mix failed (the retry wait is running), or this cam goes on without music
 
+/* The lower third says "Now playing" only once the player on hand has confirmed this mix. playingMixId alone is not
+   enough: it stays set while the player is rebuilt for a cam load, when nothing is audible. */
 function showMixTitle() {
   const mix = mixById(s.mixId);
   $("music-title").textContent = mix ? mix.en : "";
-  const lead = s.paused ? "Music paused" : s.muted || s.volume === 0 ? "Music muted" : "Now playing";
-  $("cap-music").textContent = mix ? `${lead}: ${mix.en}` : "";
+  const confirmed = playingMixId === s.mixId && !!musicPlan && musicPlan.confirmed;
+  let line = "";
+  if (mix) {
+    if (s.paused) line = `Music paused: ${mix.en}`;
+    else if (s.muted || s.volume === 0) line = `Music muted: ${mix.en}`;
+    else if (musicDown) line = "Music unavailable";
+    else line = `${confirmed ? "Now playing" : "Opening"}: ${mix.en}`;
+  }
+  $("cap-music").textContent = line;
 }
 
 function playMix(id) {
@@ -1286,6 +1297,8 @@ function playMix(id) {
   clearTimeout(musicRetryTimer); // a newer selection supersedes any pending all-failed retry
   s.mixId = id;
   if (playingMixId !== id) playingMixId = null;
+  musicDown = false;
+  if (musicPlan) musicPlan.confirmed = false; // until this load reaches PLAYING
   showMixTitle();
   mixStart = { mixId: id, userChoice: mixChoice };
   mixChoice = false;
@@ -1320,6 +1333,9 @@ function onMusicState(e) {
       playingMixId = s.mixId;
       broadcast();
     }
+    if (musicPlan) musicPlan.confirmed = true;
+    musicDown = false;
+    showMixTitle();
     musicErrors = 0;
     clearTimeout(musicRetryTimer);
     // mix_started fires once per mix selection (mixStart), never again for a rebuild of the same mix.
@@ -1338,6 +1354,7 @@ function onMusicError(e) {
   note("mixError", { mixId: s.mixId, code: e.data });
   capture("player_error", { player: "music", mix_id: s.mixId, code: e.data, mode: "cast" });
   playingMixId = null; // it is not playing
+  showMixTitle();
   if (s.paused) return broadcast(); // paused: Play restarts the mix
   musicErrors++;
   if (musicErrors >= mixList().length) {
@@ -1345,6 +1362,8 @@ function onMusicError(e) {
     musicErrors = 0;
     clearTimeout(musicRetryTimer);
     musicRetryTimer = setTimeout(nextMix, RETRY_ALL_FAILED_MS);
+    musicDown = true;
+    showMixTitle();
     broadcast();
     return;
   }
@@ -1445,6 +1464,7 @@ function musicTeardownStart() {
   musicHeld = { mixId: s.mixId, pos: fixed ? musicPlan.pos : 0, valid: true, fixed };
   musicReady = false; // the gap starts now: commands only update s, the rebuilt player applies them
   musicPlan = null;
+  showMixTitle();
   if (!audible) return musicDestroy(true);
   const steps = Math.max(1, Math.round(MUSIC_FADE_OUT_MS / MUSIC_FADE_STEP_MS));
   let i = 0;
@@ -1525,6 +1545,8 @@ function createMusicPlayer(plan) {
   const mine = () => !!me && musicPlayer === me;
   musicPlan = plan;
   musicReady = false;
+  musicDown = false; // a fresh attempt
+  showMixTitle();
   try {
     me = new window.YT.Player("music-player", {
       host: "https://www.youtube-nocookie.com",
@@ -1602,6 +1624,8 @@ function musicAttemptCheck(plan, me) {
   note("musicRebuildFailed", { mixId: s.mixId });
   musicPlan = null;
   playingMixId = null;
+  musicDown = true;
+  showMixTitle();
   broadcast();
   renderStrip();
 }
@@ -2124,12 +2148,18 @@ const KEY_CODES = new Map([
   [179, "toggle"], [250, "play"], [176, "next"], [177, "prev"],
 ]);
 const BAR_ACTS = ["prev", "toggle", "next"];
-const bar = { open: false, focus: 1, timer: 0 };
+const bar = { open: false, focus: 1, timer: 0, fadeTimer: 0 };
+// How long the closing bar stays visible: the #tv-bar.quiet fade in css/receiver.css, plus a few frames.
+const barFadeMs = () => (matchMedia("(prefers-reduced-motion: reduce)").matches ? 150 : 400) + 50;
 
-/* The YouTube iframes must never hold the focus: a focused iframe swallows the remote's keys. */
+/* The YouTube iframes must never hold the focus: a focused iframe swallows the remote's keys. The focus is only taken
+   back when one of them really has it. */
+const PLAYER_FRAMES = "#cam iframe, #music iframe";
 function keepFocus() {
-  quietly(() => document.querySelectorAll("#cam iframe, #music iframe").forEach((f) => f.setAttribute("tabindex", "-1")));
-  quietly(() => document.activeElement && document.activeElement.tagName === "IFRAME" && document.activeElement.blur());
+  quietly(() => document.querySelectorAll(PLAYER_FRAMES).forEach((f) => f.setAttribute("tabindex", "-1")));
+  const el = document.activeElement;
+  if (!el || !el.matches(PLAYER_FRAMES)) return;
+  quietly(() => el.blur());
   quietly(() => window.focus());
 }
 
@@ -2141,12 +2171,13 @@ function renderBar() {
   else el.setAttribute("aria-hidden", "true");
   $("tvb-toggle").textContent = s.paused ? "Play" : "Pause";
   el.querySelectorAll(".tvb-btn").forEach((b) => b.classList.toggle("on", b.dataset.act === BAR_ACTS[bar.focus]));
-  document.documentElement.classList.toggle("tvb-open", bar.open); // the lower third rises above the bar
 }
 /** Open the bar, or keep it open for another BAR_MS. */
 function touchBar() {
   if (!bar.open) bar.focus = 1; // Play/Pause
   bar.open = true;
+  clearTimeout(bar.fadeTimer);
+  document.documentElement.classList.add("tvb-open"); // the lower third rises above the bar
   clearTimeout(bar.timer);
   bar.timer = setTimeout(closeBar, BAR_MS);
   renderBar();
@@ -2156,13 +2187,16 @@ function closeBar() {
   clearTimeout(bar.timer);
   bar.open = false;
   renderBar();
+  // The lower third comes back down only when the bar has faded out, never under it.
+  bar.fadeTimer = setTimeout(() => document.documentElement.classList.remove("tvb-open"), barFadeMs());
 }
 
 const cardShown = () => !$("caption").classList.contains("quiet");
-/** The lower third on demand, with the text as of now. False when there is no cam to name yet (launch). */
+/** The lower third on demand, with the text as of now. It names the committed cam, never one still opening (that one may
+ *  fail). False when there is none (launch), or when the Loading card or the unavailable message is up instead of a cam. */
 function showCard() {
-  const cam = s.camId && camById(pending ? pending.camId : s.camId); // a cam still opening is the one to name
-  if (!cam) return false;
+  const cam = s.camId && camById(s.camId);
+  if (!cam || unavailableShown || !$("loading").hidden) return false;
   setCaption(cam);
   showMixTitle();
   showLowerThird(CARD_MS);
@@ -2205,15 +2239,22 @@ function remoteAction(name) {
     return { used: true, did: "card hidden" };
   }
   if (name === "back") return { used: false, did: "ignored: nothing to close, left to the TV" };
-  return { used: true, did: showCard() ? "card shown" : "ignored: no cam yet" };
+  return { used: true, did: showCard() ? "card shown" : "ignored: no cam on screen" };
 }
 
 const seenKeys = new WeakSet();
-let lastPress = null; // { name, source, at, used } of the last press, for its twin and its auto-repeats
+let lastPress = null; // { name, source, at, used } of the last key event, for its twin
+let heldUsed = {}; // key name -> true while a press we used is held, whatever other keys arrive in between
+const keyName = (e) => KEYS.get(e.key) || KEYS.get(e.code) || KEY_CODES.get(e.keyCode);
+function onRemoteKeyUp(e) {
+  const name = keyName(e);
+  if (name) heldUsed[name] = false;
+}
 function onRemoteKey(e) {
   if (seenKeys.has(e)) return; // the same event passing the second listener
   seenKeys.add(e);
-  const name = KEYS.get(e.key) || KEYS.get(e.code) || KEY_CODES.get(e.keyCode);
+  checkTouchLayer();
+  const name = keyName(e);
   const label = `${e.key || "?"}/${e.code || "-"}/${e.keyCode || 0}`;
   const source = touchLayer && e.composedPath().includes(touchLayer) ? "layer" : "page";
   const now = performance.now();
@@ -2226,32 +2267,41 @@ function onRemoteKey(e) {
   }
   let result;
   // A held key acts once; its repeats follow the first press, so holding Back to close the bar does not also leave the app.
-  if (e.repeat) result = { used: same && lastPress.used, did: "ignored: held" };
+  if (e.repeat) result = { used: !!name && !!heldUsed[name], did: "ignored: held" };
   else if (!name) result = { used: false, did: "ignored: not mapped" };
   else result = remoteAction(name);
-  if (name) lastPress = { name, source, at: now, used: result.used };
+  if (name) {
+    lastPress = { name, source, at: now, used: result.used };
+    heldUsed[name] = result.used;
+  }
   if (result.used) e.preventDefault();
   note("key", { key: e.key, code: e.code, keyCode: e.keyCode, did: result.did });
   castEvent(`key ${label}: ${result.did}`);
   setDbg({ lastKey: `${label}: ${result.did}` }); // its own strip line: the next Cast event does not replace it
 }
 document.addEventListener("keydown", onRemoteKey, true); // capture: seen even if something below stops it
-window.addEventListener("blur", () => setTimeout(() => document.activeElement && document.activeElement.tagName === "IFRAME" && keepFocus(), 0));
+document.addEventListener("keyup", onRemoteKeyUp, true);
+window.addEventListener("blur", () => {
+  heldUsed = {}; // the keyup may never arrive here
+  setTimeout(keepFocus, 0); // after the focus has moved, in case a player iframe took it
+});
 
-/* The Cast framework may put its touch-controls layer over the page, and that layer can take the keys. It appears some
-   time after the framework starts, so look for it for a while. */
+/* The Cast framework may put its touch-controls layer over the page, and that layer can take the keys. It can appear late
+   or be replaced at any time, so look for it for the life of the page: every TOUCH_CHECK_MS and on each key. The same
+   listener added twice to one element still runs once. */
+const TOUCH_CHECK_MS = 2000;
 let touchLayer = null;
-function watchTouchLayer(tries = 20) {
-  const layer = quietly(() => document.querySelector("touch-controls").shadowRoot.querySelector(".touch-layer"));
-  if (layer && layer !== touchLayer) {
-    touchLayer = layer;
-    layer.addEventListener("keydown", onRemoteKey);
-    castEvent("touch layer: keys on");
-  }
-  if (!layer && tries > 0) setTimeout(() => watchTouchLayer(tries - 1), 1000);
+function checkTouchLayer() {
+  const host = document.querySelector("touch-controls");
+  const layer = host && host.shadowRoot && host.shadowRoot.querySelector(".touch-layer");
+  if (!layer || layer === touchLayer) return;
+  touchLayer = layer;
+  layer.addEventListener("keydown", onRemoteKey);
+  layer.addEventListener("keyup", onRemoteKeyUp);
+  castEvent("touch layer: keys on");
 }
-if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", () => watchTouchLayer());
-else watchTouchLayer();
+checkTouchLayer();
+setInterval(checkTouchLayer, TOUCH_CHECK_MS);
 
 /* ---------------------------------------------------------------- keep alive (Cast) */
 
@@ -2427,7 +2477,6 @@ function startCast() {
     cafStarted = true;
     // Same synchronous block as start(): no message can arrive before the listener exists.
     context.addCustomMessageListener(NAMESPACE, onCustomMessage);
-    watchTouchLayer();
     setDbg({ listener: dbg.caf === "ready" ? "ready" : "registered" });
     if (dbg.caf === "starting") setDbg({ caf: "started (waiting for ready)" });
     setTimeout(() => {

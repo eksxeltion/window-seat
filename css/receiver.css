@@ -134,6 +134,7 @@ html.tvb-open #caption { bottom: calc(var(--tv-px) * 144); }
 @media (prefers-reduced-motion: reduce) {
   #tv-bar, #tv-bar.quiet { transform: none; }
   #tv-bar { transition: opacity 150ms var(--ease-standard); }
+  #tv-bar.quiet { transition: opacity 150ms var(--ease-standard), visibility 0s linear 150ms; }
 }
 
 /* Music: kept in the DOM at 356x200 (above YouTube's 200x200 minimum) so it keeps playing, but hidden
