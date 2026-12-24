@@ -281,7 +281,7 @@ Rotation interval ("Every 60s") is a quieter control in the cam menu, not in the
 
 ### Volume
 
-A horizontal pill track, 8px tall, 44px hit height, navy fill for the current level, labeled "Music". Value `0` to `100`, step `5`, default `60`. This slider controls only the mix. Cam audio is always muted. There is no cam volume control and no cam mute toggle. Helper copy in the mix picker: "Cam sound is always off."
+A horizontal pill track, 8px tall, 44px hit height, navy fill for the current level, labeled "Music". Value `0` to `100`, step `5`, default `60` on the phone and `25` on a TV cast (saved separately). This slider controls only the mix. Cam audio is always muted. There is no cam volume control and no cam mute toggle. Helper copy in the mix picker: "Cam sound is always off."
 
 ### Cast state indicator
 

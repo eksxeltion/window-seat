@@ -11,7 +11,7 @@ import { VIDEO_MODES, MUSIC_MODES, videoModeAvailable, videoRows, musicMixes, ef
 import { camLocalTime, placeLine, rotationPool } from "./localtime.js";
 import { initTelemetry, capture, captureError, receiverTelemetryMessage, flushTelemetry, telemetryActive } from "./telemetry.js";
 
-export const BUILD = "2026-12-19.56"; // shown on the TV; bump on every receiver change
+export const BUILD = "2026-12-24.57"; // shown on the TV; bump on every receiver change
 const NAMESPACE = "urn:x-cast:com.windowseat";
 const CAF_URL = "https://www.gstatic.com/cast/sdk/libs/caf_receiver/v3/cast_receiver_framework.js";
 const YT_URL = "https://www.youtube.com/iframe_api";
@@ -130,7 +130,7 @@ const s = {
   pinned: false,
   interval: 60,
   mixId: MIXES[0].id,
-  volume: 60,
+  volume: 25, // the TV's own default; the phone's local default stays 60
   muted: false,
   paused: false, // the whole feed (cam and music) is paused; independent of pinned
   shuffle: true, // the phone's session-only Shuffle: when a mix ends, pick a random other one (else list order)

@@ -316,7 +316,7 @@ with sync_playwright() as p:
 
     # ------------------------------------------------------------ (g) a tap while the phone asks a fresh TV is not undone by the push
     rx, pg = tv(), phone()
-    pg.evaluate("()=>{__windowSeat.state.volume = 35}")
+    pg.evaluate("()=>{__windowSeat.state.tvVolume = 35}")
     link = Link(pg, rx)
     pg.evaluate("()=>__mockCast.start()")
     # Before the TV's reply: the Mix sheet slider, released at 70.
@@ -325,7 +325,7 @@ with sync_playwright() as p:
     link.pump(1200)
     vols = [(m["value"], m.get("silent") is True) for m in sent(pg) if m["type"] == "volume"]
     print("(g) sent:", [m["type"] for m in sent(pg)], vols)
-    check(f"(g) the push still ran, then the tap went out after it ({vols})", vols == [(35, True), (70, False)])
+    check(f"(g) the push still ran, then the tap went out after it ({vols})", vols == [(70, True), (70, False)])
     check(f"(g) TV volume is the tap ({tvst(rx)['volume']})", tvst(rx)["volume"] == 70)
     rx.close(); pg.context.close()
 
@@ -440,7 +440,7 @@ with sync_playwright() as p:
 
     # ------------------------------------------------------------ (l) BL-35: a fresh TV whose reply comes after the probe timeout
     rx, pg = tv(), phone()
-    pg.evaluate("()=>{__windowSeat.state.volume = 35}")
+    pg.evaluate("()=>{__windowSeat.state.tvVolume = 35}")
     ph_cam, ph_mix = pg.evaluate("()=>[__windowSeat.currentCamId(), __windowSeat.currentMixId()]")
     check("(l) TV not configured yet", tvst(rx)["configured"] is False)
     link = SlowLink(pg, rx, HOLD)
@@ -509,8 +509,8 @@ with sync_playwright() as p:
         page.evaluate("(v)=>localStorage.setItem('windowSeat.videoMode', JSON.stringify(v))", video)
         page.reload(); page.wait_for_timeout(2500)
     castable = pa.evaluate("()=>import('./js/data.js').then(d=>d.CAMS.filter(c=>c.castable!==false).map(c=>c.id))")
-    pa.evaluate("(c)=>{__windowSeat.state.volume = 35; __windowSeat.state.intervalSec = 30; __windowSeat.state.currentCamId = c}", castable[0])
-    pb.evaluate("(c)=>{__windowSeat.state.volume = 75; __windowSeat.state.intervalSec = 60; __windowSeat.state.currentCamId = c}", castable[1])
+    pa.evaluate("(c)=>{__windowSeat.state.tvVolume = 35; __windowSeat.state.intervalSec = 30; __windowSeat.state.currentCamId = c}", castable[0])
+    pb.evaluate("(c)=>{__windowSeat.state.tvVolume = 75; __windowSeat.state.intervalSec = 60; __windowSeat.state.currentCamId = c}", castable[1])
     check("(o) TV fresh, live window", tvst(rx)["configured"] is False and tvst(rx)["videoMode"] == "live")
     raw = lambda pg, i=0: pg.evaluate("(i)=>__mockCast.sent.slice(i).map(m=>m.data)", i)
     to_tv = lambda datas, who: [rx.evaluate("([d,w])=>__receiver.send(d, w)", [d, who]) for d in datas]
