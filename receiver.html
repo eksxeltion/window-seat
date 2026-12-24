@@ -10,9 +10,9 @@
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <meta http-equiv="Cache-Control" content="no-cache">
-  <link rel="stylesheet" href="css/receiver.css?v=2026-12-24.57">
+  <link rel="stylesheet" href="css/receiver.css?v=2026-12-24.58">
   <!-- The Cast receiver framework is injected by js/receiver.js (skipped with ?debug=1) so it can never block the page. -->
-  <script type="module" src="js/receiver.js?v=2026-12-24.57"></script>
+  <script type="module" src="js/receiver.js?v=2026-12-24.58"></script>
 </head>
 <body>
   <video id="keepalive" loop muted autoplay playsinline style="position:fixed;width:1px;height:1px;opacity:0;pointer-events:none"></video>
@@ -59,6 +59,12 @@
       <div id="cap-meta"></div>
       <div id="cap-music"></div>
       <div id="cap-brand"><svg class="cap-mark" viewBox="22 11 52 74" aria-hidden="true" focusable="false"><path fill="#F3F5F7" fill-rule="evenodd" d="M42,11H54A20,20 0 0 1 74,31V65A20,20 0 0 1 54,85H42A20,20 0 0 1 22,65V31A20,20 0 0 1 42,11ZM42.0,16.8H54.0A14.2,14.2 0 0 1 68.2,31.0V65.0A14.2,14.2 0 0 1 54.0,79.2H42.0A14.2,14.2 0 0 1 27.8,65.0V31.0A14.2,14.2 0 0 1 42.0,16.8Z"/><path fill="#8CC3D6" d="M42.0,20.4H54.0A10.6,10.6 0 0 1 64.6,31.0V42.4H31.4V31.0A10.6,10.6 0 0 1 42.0,20.4Z"/><path fill="#8CC3D6" d="M33.0,44.4H63.0A1.6,1.6 0 0 1 64.6,46.0V46.0A1.6,1.6 0 0 1 63.0,47.6H33.0A1.6,1.6 0 0 1 31.4,46.0V46.0A1.6,1.6 0 0 1 33.0,44.4Z"/></svg><span>Window Seat</span></div>
+    </div>
+    <!-- WS-16 playback bar for the TV's own remote (Up opens it). Focus is a class set by js/receiver.js, not DOM focus. -->
+    <div id="tv-bar" class="quiet" role="toolbar" aria-label="Playback" aria-hidden="true">
+      <div class="tvb-btn" role="button" data-act="prev"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 5h2.5v14H6zM19 5v14L9.5 12z"/></svg><span>Previous</span></div>
+      <div class="tvb-btn" role="button" data-act="toggle"><svg viewBox="0 0 24 24" aria-hidden="true"><path class="tvb-play" d="M7 4.5v15L19.5 12z"/><path class="tvb-pause" d="M6.5 5H10v14H6.5zM14 5h3.5v14H14z"/></svg><span id="tvb-toggle">Pause</span></div>
+      <div class="tvb-btn" role="button" data-act="next"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15.5 5H18v14h-2.5zM5 5v14l9.5-7z"/></svg><span>Next</span></div>
     </div>
   </div>
   <div id="debug-strip" role="status"></div>
