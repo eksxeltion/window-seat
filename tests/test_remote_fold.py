@@ -50,7 +50,7 @@ CLIPPED = """(sel)=>[...document.querySelectorAll(sel)].filter(e=>e.offsetParent
   .filter(e=>e.scrollWidth>e.clientWidth+1 || e.scrollHeight>e.clientHeight+1).map(e=>e.className||e.id)"""
 TILE_TEXT = """()=>[...document.querySelectorAll('#remote-modes .tile')].map(t=>{const a=t.getBoundingClientRect(),
   x=t.querySelector('.tile-text').getBoundingClientRect(); return {v:t.dataset.value, ok:x.top>=a.top-0.5 && x.bottom<=a.bottom+0.5 && x.left>=a.left-0.5 && x.right<=a.right+0.5}})"""
-TV = ("()=>__mockCast.reply({type:'state',configured:true,build:'2026-12-24.58',videoMode:'live',camId:'hlbh4P0Mz8M',"
+TV = ("()=>__mockCast.reply({type:'state',configured:true,build:'2026-12-24.59',videoMode:'live',camId:'hlbh4P0Mz8M',"
       "camTitle:'Odaiba and Rainbow Bridge',mixId:'nCtOCLv6eFY',mixTitle:'Running mix',volume:40,paused:false})")
 
 

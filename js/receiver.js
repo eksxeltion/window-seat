@@ -11,7 +11,7 @@ import { VIDEO_MODES, MUSIC_MODES, videoModeAvailable, videoRows, musicMixes, ef
 import { camLocalTime, placeLine, rotationPool } from "./localtime.js";
 import { initTelemetry, capture, captureError, receiverTelemetryMessage, flushTelemetry, telemetryActive } from "./telemetry.js";
 
-export const BUILD = "2026-12-24.58"; // shown on the TV; bump on every receiver change
+export const BUILD = "2026-12-24.59"; // shown on the TV; bump on every receiver change
 const NAMESPACE = "urn:x-cast:com.windowseat";
 const CAF_URL = "https://www.gstatic.com/cast/sdk/libs/caf_receiver/v3/cast_receiver_framework.js";
 const YT_URL = "https://www.youtube.com/iframe_api";
@@ -2128,7 +2128,8 @@ function closePicker(reason, announce = true) {
 
 // The TV's own remote reaches this page as keydown events. Every action goes through handle() as the same command the
 // phone sends, so the phone hears the result in the usual state broadcast.
-//   Bar closed: Left/Right = previous/next cam, OK = play/pause, Up = playback bar, Down = info card (the lower third).
+//   Bar closed: Left/Right = previous/next cam, OK = play/pause, Up = playback bar, Down = info card (the lower third);
+//               Back hides that card, Down never does.
 //   Bar open:   Left/Right = move, OK = press, Down/Back = close. Media keys always act directly.
 // Back with nothing of ours on screen is left alone, so it still leaves the app. While the first-cast picker is up every
 // key is ignored (and logged): next/prev would close it, and the bar or card would sit on top of it.
@@ -2234,11 +2235,12 @@ function remoteAction(name) {
     touchBar();
     return { used: true, did: "bar opened" };
   }
-  if (cardShown()) {
-    hideLowerThird(); // Down or Back
+  if (name === "back") {
+    if (!cardShown()) return { used: false, did: "ignored: nothing to close, left to the TV" };
+    hideLowerThird();
     return { used: true, did: "card hidden" };
   }
-  if (name === "back") return { used: false, did: "ignored: nothing to close, left to the TV" };
+  // Down opens the card or restarts its CARD_MS, never hides it: some TV remotes send one press twice (BL-39).
   return { used: true, did: showCard() ? "card shown" : "ignored: no cam on screen" };
 }
 

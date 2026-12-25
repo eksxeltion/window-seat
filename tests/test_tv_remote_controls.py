@@ -1,9 +1,9 @@
-"""WS-16: the TV's own remote on the receiver (build 2026-12-24.58).
+"""WS-16: the TV's own remote on the receiver (build 2026-12-24.59).
 a) Bar closed: Right/Left change the cam, OK and the media keys play and pause, each one broadcast to the phone.
 b) Up opens the playback bar on Play/Pause, Left/Right move, OK presses, Down and the Back keys close it (Back is
    prevented, so the app stays), it closes by itself; Back with nothing on screen is left to the TV.
-c) Down brings the info card back with the cam and the mix; Down or Back hides it; it hides by itself; paused and muted
-   music is said plainly.
+c) Down brings the info card back with the cam and the mix; Down again (BL-39: also a bounced one) keeps it up and
+   restarts its 7 seconds; Back hides it; it hides by itself; paused and muted music is said plainly.
 d) The first-cast picker: remote keys are ignored and logged, a bar already open closes under it, keys work again after it.
 e) One press seen by the document and the Cast touch layer acts once; a held key acts once.
 f) A YouTube iframe that takes the focus gives it back, and nothing else has its focus taken; every key shows on the
@@ -238,11 +238,38 @@ with sync_playwright() as p:
     pg.wait_for_timeout(max(0, int((t0 + 6 - time.time()) * 1000)))
     check("c: still up after 6s", remote(pg)["card"])
     check("c: it hides by itself about 7s after it opened", wait_until(pg, "()=>!__receiverDebug.remote.card", 2500))
+    # BL-39: Down opens the card or keeps it up, never closes it.
+    t0 = time.time()
     pg.keyboard.press("ArrowDown")
+    check("c: Down opens it again", remote(pg)["card"])
     pg.keyboard.press("ArrowDown")
-    check("c: a second Down hides it", not remote(pg)["card"])
+    check("c: a second Down right away keeps it up", remote(pg)["card"] and "card shown" in last_key(pg), last_key(pg))
+    pg.wait_for_timeout(max(0, int((t0 + 3 - time.time()) * 1000)))
+    t1 = time.time()
     pg.keyboard.press("ArrowDown")
-    check("c: Back hides it and is prevented", remote(pg)["card"] and fire(pg, "BrowserBack") and not remote(pg)["card"])
+    check("c: a Down 3s later keeps it up", remote(pg)["card"])
+    pg.wait_for_timeout(max(0, int((t1 + 6 - time.time()) * 1000)))
+    check("c: that Down restarted the auto-hide: still up 9s after the first", remote(pg)["card"] and time.time() - t0 > 8)
+    gone = wait_until(pg, "()=>!__receiverDebug.remote.card", 2500)
+    check("c: it hides by itself about 7s after the last Down", gone and 6.5 < time.time() - t1 < 8.5, f"{time.time() - t1:.1f}s")
+    # One press that bounces: two separate events on the same listener, too far apart for the duplicate filter (60 ms).
+    shown = "()=>__receiver.log.filter(l=>l.detail?.did==='card shown').length"
+    had, at = pg.evaluate(shown), time.time()
+    fire(pg, "ArrowDown")
+    pg.wait_for_timeout(80)
+    fire(pg, "ArrowDown")
+    gap = (time.time() - at) * 1000
+    pg.wait_for_timeout(500)
+    check("c: a bounced Down leaves the card up", gap > 60 and pg.evaluate(shown) == had + 2 and remote(pg)["card"], f"gap {gap:.0f} ms, {last_key(pg)}")
+    for back in ("BrowserBack", "Escape"):
+        pg.keyboard.press("ArrowDown")
+        check(f"c: {back} hides it at once and is prevented", remote(pg)["card"] and fire(pg, back) and not remote(pg)["card"])
+        fire(pg, back, type="keyup")
+    pg.keyboard.press("ArrowDown")
+    pg.keyboard.press("ArrowUp")
+    opened = remote(pg)["bar"]
+    pg.keyboard.press("ArrowDown")
+    check("c: Down with the playback bar open closes the bar, and the card stays", opened and not remote(pg)["bar"] and remote(pg)["card"], last_key(pg))
     pg.keyboard.press("ArrowDown")
     pg.keyboard.press("Enter")
     check("c: OK still pauses with the card up, and the card says so", state(pg)["paused"] and remote(pg)["card"] and pg.text_content("#cap-music") == f"Music paused: {st['mixTitle']}", pg.text_content("#cap-music"))
@@ -345,7 +372,8 @@ with sync_playwright() as p:
     check("g: no card before the first cam", not remote(ld)["card"] and "no cam on screen" in last_key(ld), last_key(ld))
     ld.evaluate("()=>{window.__hold=[]; __receiver.send({type:'cams',ids:null,skipSleeping:false,onlyDaytime:false,silent:true}); __receiver.send({type:'next'});}")
     check("g: the first cam is on", wait_until(ld, "()=>!!__receiver.state.camId", 6000))
-    ld.keyboard.press("ArrowDown")  # hides the automatic lower third
+    fire(ld, "BrowserBack")
+    check("g: Back hides the automatic lower third", not remote(ld)["card"], last_key(ld))
     a = state(ld)
     slow, other = [c for c in order if c != a["camId"]][:2]
     title = lambda cid: ld.evaluate("async(i)=>(await import('./js/data.js')).CAMS.find(c=>c.id===i).title", cid)
@@ -359,7 +387,8 @@ with sync_playwright() as p:
     ld.evaluate("(i)=>__receiver.send({type:'cam',id:i})", other)  # superseded
     settle(ld, a["camId"], "g: another cam instead")
     check("g: the card names the cam that came on", state(ld)["camId"] == other and ld.text_content("#cap-title") == other_title)
-    ld.keyboard.press("ArrowDown")
+    fire(ld, "BrowserBack")
+    check("g: Back hides it", not remote(ld)["card"], last_key(ld))
     # It fails while the card is up: the next cam is held back so the unavailable message stays on screen.
     ld.evaluate("(i)=>{window.__hold=['*cam']; __receiver.send({type:'cam',id:i});}", slow)
     ld.keyboard.press("ArrowDown")
