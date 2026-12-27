@@ -245,6 +245,7 @@ FIXTURES = [
         "In Debug mode the TV strip shows the last key it received.", "README.md")),
     ("PR77 remote key code", NOT_RED, [{"filename": "js/receiver.js", "patch": patch(
         "+  if (dbg.lastKey) lines.push(`key ${dbg.lastKey}`);", "+const KEYS = new Map([",
+        '+  ["ArrowUp", "up"], ["ArrowDown", "down"],',
         "+const keyName = (e) => KEYS.get(e.key) || KEYS.get(e.code) || KEY_CODES.get(e.keyCode);",
         '+    note("key", { key: e.key, code: e.code, did: "ignored: duplicate" });',
         "+const BAR_MS = 7000; // the playback bar closes this long after the last key")}]),
@@ -278,16 +279,92 @@ FIXTURES = [
     ("query builder delete()", RED, js("q.from('cams').delete();")),
     ("python .delete(x)", RED, js("things.delete(x)", "tools/sync.py")),
 
-    # "token": fine only in a full comment line or markdown prose, without a value.
-    ("token in a comment line", NOT_RED, js("// The parser reads one token at a time")),
-    ("token in README prose", NOT_RED, js("Each design token has a name.", "README.md")),
+    # "token" has no exceptions, not even in comments or markdown.
+    ("token in a comment line", RED, js("// The parser reads one token at a time")),
+    ("token in README prose", RED, js("Each design token has a name.", "README.md")),
+    ("token without digits in a README command", RED, js("curl --token abcdefghijklmnop", "README.md")),
+    ("bearer token in a comment", RED, js("// Bearer token abcdefghijklmnopqrst")),
+    ("token call on a line starting with *", RED, js("* send(token)")),
     ("token in code before a comment", RED, js("send(token); // go")),
-    ("token after a closed block comment", RED, js("/* go */ send(token);")),
-    ("token after a URL in a string", RED, js("open('https://example.com/' + token);")),
     ("commented-out token assignment", RED, js("// token = t")),
-    ("very long minified lines finish within the driver timeout", NOT_RED, [
-        *js("// token " + "a" * 200000), *js("seen.delete(x);" * 20000), *js("key," * 50000)]),
-    ("README token with a value", RED, js(f"Use the token {FAKE_VALUE} to log in.", "README.md")),
+
+    # Every line of PRs 71 and 77 that used to force red.
+    ("PR77 remote key code, all lines", NOT_RED, [{"filename": "js/receiver.js", "patch": patch(
+        "+//   Bar open:   Left/Right = move, OK = press, Down/Back = close. Media keys always act directly.",
+        "+// key is ignored (and logged): next/prev would close it, and the bar or card would sit on top of it.",
+        "+const KEY_TWIN_MS = 60; // the same key from the other listener within this time is the same press",
+        "+const KEYS = new Map([", '+  ["ArrowUp", "up"], ["ArrowDown", "down"],',
+        '+// Some TVs report key "Unidentified" (or none) with only the older keyCode.',
+        "+/** Runs one mapped key. Returns { used, did }: used = ours, did = text for the log. */",
+        "+let heldUsed = {}; // key name -> true while a press we used is held, whatever other keys arrive in between",
+        '+  const label = `${e.key || "?"}/${e.code || "-"}/${e.keyCode || 0}`;',
+        '+  note("key", { key: e.key, code: e.code, keyCode: e.keyCode, did: result.did });',
+        "+  castEvent(`key ${label}: ${result.did}`);", '+  castEvent("touch layer: keys on");',
+        "+/* The Cast framework may put its touch-controls layer over the page, and that layer can take the keys. It can",
+        "+   be replaced at any time, so look for it for the life of the page: every TOUCH_CHECK_MS and on each key. The same",
+        "+   listener added twice to one element still runs once. */")}]),
+    ("PR71 cache key compare and store", NOT_RED, js("  if (row.dataset.key !== key) { row.dataset.key = key; }")),
+    ("block comment opened on a context line", NOT_RED, [
+        {"filename": "js/x.js", "patch": "@@ -1,2 +1,2 @@\n /* The remote\n-   sends a key twice. */\n+   sends each key twice. */"}]),
+
+    # Codex review of 23dd460: these were red on main and must stay red, added or removed.
+    *[(f"stays red ({sign}): {line}", RED, [{"filename": name, "patch": patch(sign + line)}])
+      for sign in "+-" for name, line in [
+          ("js/x.js", 'const key = "abcdefghijklmnopqrstuv";'),
+          ("js/x.js", "const key = 'hunter2';"),
+          ("js/x.js", 'tls.connect({key: fs.readFileSync("server.pem")})'),
+          ("js/x.js", "const { KEY } = process.env;"),
+          ("js/x.js", "client.key = value;"),
+          ("js/x.js", "headers.key = k;"),
+          ("js/x.js", "e.key = value;"),
+          ("js/x.js", "send(e.key, key);"),
+          ("js/x.js", "row.dataset.key = 'hunter2';"),
+          ("js/x.js", 'const KEYS = ["hunter2"];'),
+          ("js/x.js", "const key = modes.find(isLive);"),
+          ("js/x.js", "log(`key ${value}`);"),
+          ("js/x.js", "const apiKey = 'abc';"),
+          ("js/x.js", "const o = { api_key: x };"),
+          ("js/x.js", "private_key = load();"),
+          ("js/x.js", "process.env.AUTH_TOKEN"),
+          ("js/x.js", "h['x-api-key'] = v;"),
+          ("js/x.js", "await orders.delete(id);"),
+          ("js/x.js", 'await transport.delete(buildUrl("/cams/1"));'),
+          ("js/x.js", "this.cams.delete(id);"),
+          ("js/x.js", "db.s.failed.delete(cmd.id);"),
+          ("js/x.js", "delete cams[id];"),
+          ("js/x.js", "delete camsUI.collapsed;"),
+          ("css/x.css", "/* a */ .key { color: red; }"),
+          # Comments and markdown: only "key" as a plain word is fine.
+          ("js/x.js", "// key: hunter2"),
+          ("js/x.js", "// const key = load();"),
+          ("js/x.js", "// client.key = value;"),
+          ("js/x.js", "// the key abcdefghijklmnopqrstuv"),
+          ("js/x.js", "// the key is hunter2"),
+          ("js/x.js", "// the key 'swordfish'"),
+          ("js/x.js", "// the private key goes here"),
+          ("js/x.js", "// Telemetry keys and vendored files."),
+          ("README.md", "The Sentry DSN key is public."),
+          ("js/x.js", "/* note */ const key = load();"),
+          ("js/x.js", "/**/ use(1, key );"),
+          ("js/x.js", "open('https:// key ' + x);"),
+          ("js/x.js", "* key"),
+          ("README.md", "curl --key server.pem"),
+          ("README.md", "export KEY=hunter2"),
+          ("README.md", "Copy your SSH key to the server."),
+      ]],
+    ("KEYS map line alone", NOT_RED, js("const KEYS = new Map([", "js/receiver.js")),
+    ("KEYS map with other entries", RED, [{"filename": "js/x.js", "patch": patch(
+        "+const KEYS = new Map([", '+  ["prod", "hunter2"],')}]),
+    ("code after a block comment ends is not a comment", RED, [{"filename": "js/x.js", "patch": patch(
+        "+/* one", "+   two */", "+use(a, key );")}]),
+    ("block comment state does not cross hunks", RED, [
+        {"filename": "js/x.js", "patch": "@@ -1 +1 @@\n+/* one\n@@ -9 +9 @@\n+use(a, key );"}]),
+    ("block comment on the old side only", RED, [{"filename": "js/x.js", "patch": patch("-/* one", "+use(a, key );")}]),
+    ("rename from yaml to js gets no exceptions", RED, [
+        {"filename": "js/x.js", "previous_filename": "conf.yaml", "patch": patch("-// the last key")}]),
+    ("very long lines finish within the driver timeout", NOT_RED, [
+        *js("camsUI.collapsed.delete(x);" * 20000), *js("// " + "the key " * 50000),
+        *js("the key " * 50000, "README.md"), *js("e.key;" * 50000)]),
 ]
 
 DRIVER = r"""
