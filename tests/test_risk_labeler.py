@@ -26,6 +26,13 @@ def patch(*lines):
     return "@@ -1,3 +1,3 @@\n" + "\n".join(lines)
 
 
+def js(line, name="js/x.js"):
+    return [{"filename": name, "patch": patch("+" + line)}]
+
+
+# Looks like a credential value; assembled here so the secret scan does not flag this file.
+FAKE_VALUE = "abcd1234" * 3
+
 # (name, expected, [files])
 FIXTURES = [
     # PR 51-style false positives: must not force red.
@@ -215,6 +222,9 @@ FIXTURES = [
     ("apiKey.js path", RED, [{"filename": "js/apiKey.js", "patch": patch("+x()")}]),
     ("tokens.json path", RED, [{"filename": "data/tokens.json", "patch": patch("+[]")}]),
     ("delete_cam.js path", RED, [{"filename": "js/delete_cam.js", "patch": patch("+x()")}]),
+    ("keys.json path", RED, [{"filename": "data/keys.json", "patch": patch("+[]")}]),
+    ("removed file with a sensitive path", RED, [
+        {"filename": "js/secret-config.js", "status": "removed", "patch": patch("-x()")}]),
     ("renamed out of tests into js", RED, [
         {"filename": "js/helper.js", "previous_filename": "tests/helper.js", "patch": patch("+token = 1")},
     ]),
@@ -227,6 +237,57 @@ FIXTURES = [
     ("Tests/ (not the tests dir) is not skipped", RED, [
         {"filename": "Tests/token.js", "patch": patch("+x()")},
     ]),
+
+    # Bare "key": not a credential by itself (PRs 71, 76, 77).
+    ("PR76 comment with keys", NOT_RED, js(
+        "/* The user set the TV's volume (slider, buttons or keys): the phone keeps it for the next fresh cast", "js/cast.js")),
+    ("PR77 README prose with key", NOT_RED, js(
+        "In Debug mode the TV strip shows the last key it received.", "README.md")),
+    ("PR77 remote key code", NOT_RED, [{"filename": "js/receiver.js", "patch": patch(
+        "+  if (dbg.lastKey) lines.push(`key ${dbg.lastKey}`);", "+const KEYS = new Map([",
+        "+const keyName = (e) => KEYS.get(e.key) || KEYS.get(e.code) || KEY_CODES.get(e.keyCode);",
+        '+    note("key", { key: e.key, code: e.code, did: "ignored: duplicate" });',
+        "+const BAR_MS = 7000; // the playback bar closes this long after the last key")}]),
+    ("PR71 const key and dataset.key", NOT_RED, [{"filename": "js/receiver.js", "patch": patch(
+        '+  const key = modes.map((m) => m.id).join(",") + "|" + s.videoMode;', "+    row.dataset.key = key;")}]),
+    ("key with a credential-like value", RED, js(f"const key = '{FAKE_VALUE}';")),
+    ("commented-out key with a value", RED, js(f"// key: {FAKE_VALUE}")),
+    ("README key with a value", RED, js(f'"key": "{FAKE_VALUE}"', "README.md")),
+    ("README api_key", RED, js("Set api_key in the config.", "README.md")),
+    ("README API key", RED, js("Paste your API key here.", "README.md")),
+    ("comment with apiKey", RED, js("// apiKey goes here")),
+    ("key in a URL query", RED, js("const u = 'https://example.com/v3?key=' + k;")),
+    ("PEM private key header", RED, js("-----BEGIN PRIVATE" + " KEY-----", "certs/server.txt")),
+    ("process.env.KEY", RED, js("const k = process.env.KEY;")),
+    ("config.api.key", RED, js("config.api.key = v;")),
+    ("bare key in yaml", RED, js("key: hunter2", "conf.yaml")),
+    ("client-key header", RED, js("h['client-key'] = v;")),
+
+    # "delete": Set/Map method calls are fine, data deletion is not (PRs 68, 71).
+    ("PR68 Set.delete", NOT_RED, [{"filename": "js/app.js", "patch": patch(
+        "+    camsUI.collapsed.delete(region);", "+  if (camsUI.collapsed.has(name)) camsUI.collapsed.delete(name);")}]),
+    ("PR71 Set.delete", NOT_RED, js("      s.failed.delete(cmd.id);", "js/receiver.js")),
+    ("Set.delete then delete operator on one line", RED, js("seen.delete(id); delete cams[id];")),
+    ("delete operator on a property", RED, js("delete state.cams.tokyo;")),
+    ("SQL DELETE", RED, js("db.run('DELETE FROM cams');")),
+    ("HTTP DELETE", RED, js("fetch(url, { method: 'DELETE' });")),
+    ("axios.delete", RED, js("axios.delete(url);")),
+    ("route path delete", RED, js("app.delete('/cams/1', h);")),
+    ("db.cams.delete", RED, js("await db.cams.delete(id);")),
+    ("prisma object argument", RED, js("await p.cam.delete({ where: { id } });")),
+    ("query builder delete()", RED, js("q.from('cams').delete();")),
+    ("python .delete(x)", RED, js("things.delete(x)", "tools/sync.py")),
+
+    # "token": fine only in a full comment line or markdown prose, without a value.
+    ("token in a comment line", NOT_RED, js("// The parser reads one token at a time")),
+    ("token in README prose", NOT_RED, js("Each design token has a name.", "README.md")),
+    ("token in code before a comment", RED, js("send(token); // go")),
+    ("token after a closed block comment", RED, js("/* go */ send(token);")),
+    ("token after a URL in a string", RED, js("open('https://example.com/' + token);")),
+    ("commented-out token assignment", RED, js("// token = t")),
+    ("very long minified lines finish within the driver timeout", NOT_RED, [
+        *js("// token " + "a" * 200000), *js("seen.delete(x);" * 20000), *js("key," * 50000)]),
+    ("README token with a value", RED, js(f"Use the token {FAKE_VALUE} to log in.", "README.md")),
 ]
 
 DRIVER = r"""

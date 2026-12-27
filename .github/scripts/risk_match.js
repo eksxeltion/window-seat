@@ -30,7 +30,11 @@
 //      b. Whole-word keywords, only for the noisy words key, token (and
 //         delete, see DELETE_MATCHES_PARTS): the whole identifier (or path
 //         word) must equal the word, optionally plural. "fooToken", "monkey",
-//         "keyframe", "keyFrame" and "tokenizer" do not match.
+//         "keyframe", "keyFrame" and "tokenizer" do not match. In patches the
+//         words are also checked in context (see wordIsHarmless): in JS, CSS and
+//         markdown a bare "key" needs a sign of a credential next to it, in JS
+//         collection.delete(item) is fine, and "token" is fine in a JS comment
+//         line or markdown prose.
 //      c. Trailing credential noun: an identifier whose last part is secret,
 //         password or passwd (JWT_SECRET, myPassword, db_passwd).
 //      d. Credential pair: a credential qualifier immediately followed by a
@@ -235,13 +239,78 @@ const identifierHit = (ident) => {
   return null;
 };
 
+// --- Context for the whole words key, token and delete in patches. ---
+// before / after are the text of the same line around the word. Anything not
+// recognized as harmless stays red.
+
+const JS_PATH = /\.(?:[cm]?[jt]s|[jt]sx|html?)$/i;
+const DOCS_PATH = /\.(?:md|markdown)$/i;
+const CSS_PATH = /\.css$/i;
+// Characters looked at on each side of a word; bounds the work on minified lines.
+const CONTEXT = 200;
+
+// A long run with a digit in it looks like a credential value.
+const VALUE = String.raw`(?=[\w+/=.-]*\d)[\w+/=.-]{16,}`;
+const HAS_VALUE = new RegExp(`(?<![\\w+/=.-])${VALUE}`);
+
+// Signs that a bare "key" is a credential: "private key", api.key, x-api-key,
+// client-key, env.KEY, ?key=, or a value right after it (key: "<long value>").
+const KEY_QUALIFIED = new RegExp(
+  '(?:^|[^a-z0-9])(?:(?:access|admin|api|aws|deploy|encryption|env|environ|github|master|npm|private|signing' +
+    `|supabase|vercel|webhook)[^a-z0-9]{1,4}|(?:${CREDENTIAL_QUALIFIERS.join('|')})-)$`,
+  'i',
+);
+const KEY_VALUE = new RegExp(`^["'\`\\]]*\\s*[:=,]\\s*[["'\`]*${VALUE}`);
+const keyIsHarmless = (before, after) =>
+  !KEY_QUALIFIED.test(before) && !(/[?&]$/.test(before) && after.startsWith('=')) && !KEY_VALUE.test(after);
+
+// Set/Map style call: a plain dotted receiver and one plain argument. Calls on
+// a call result, with no argument, an object or a path ("/cams/1") stay red, as
+// do receivers named like a data store or an API client.
+const DELETE_RECEIVER = /(?:^|[^\w$#.)\]])((?:[\w$#]+\??\.)+)$/;
+const DELETE_ARGUMENT = /^\(\s*(?:[\w$][^,{}"'`()]*(?:\([^()]*\))?|'[^'/]*'|"[^"/]*"|`[^`/]*`)\s*\)/;
+const DATA_RECEIVERS = new Set([
+  'account', 'accounts', 'api', 'axios', 'bucket', 'caches', 'client', 'collection', 'cookie', 'cookies', 'database',
+  'db', 'doc', 'firestore', 'http', 'kv', 'model', 'prisma', 'record', 'records', 'redis', 'repo', 'repository',
+  'session', 'sql', 'storage', 'store', 'supabase', 'table', 'user', 'users',
+]);
+const deleteIsHarmless = (before, after) => {
+  const m = before.match(DELETE_RECEIVER);
+  return Boolean(m) && DELETE_ARGUMENT.test(after) && !identifierParts(m[1]).some((p) => DATA_RECEIVERS.has(p));
+};
+
+// Only lines that are entirely a comment count, so a "//" inside a string or
+// URL is never taken for one. A block comment line without a marker stays red.
+const isCommentLine = (line) => /^\s*(?:\/\/|\/\*|\*(?:\s|\/))/.test(line) && !/\*\/\s*\S/.test(line);
+const tokenIsHarmless = (line, after, path) =>
+  (DOCS_PATH.test(path) || (JS_PATH.test(path) && isCommentLine(line))) &&
+  !/^["'`\]]*\s*[:=$]/.test(after) &&
+  !HAS_VALUE.test(line);
+
+const wordIsHarmless = (keyword, line, start, end, path) => {
+  const before = line.slice(Math.max(0, start - CONTEXT), start);
+  const after = line.slice(end, end + CONTEXT);
+  // Config and other files (yaml, json, py, sh...) keep a bare "key" red.
+  if (keyword === 'key') {
+    return [JS_PATH, CSS_PATH, DOCS_PATH].some((re) => re.test(path)) && keyIsHarmless(before, after);
+  }
+  if (keyword === 'delete') return JS_PATH.test(path) && deleteIsHarmless(before, after);
+  if (keyword === 'token') return tokenIsHarmless(line, after, path);
+  return false;
+};
+
 // Scan text for keywords and credential identifiers.
 // wordSplit: regex whose matches are the "words" for the whole-word rule.
-const scanText = (text, wordSplit) => {
+// patchPath: set only for patches; turns on the context check above.
+const scanText = (text, wordSplit, patchPath = null) => {
   const s = String(text);
-  for (const w of s.match(wordSplit) || []) {
-    const k = WHOLE_WORD_FORMS.get(w.toLowerCase());
-    if (k) return `keyword "${k}"`;
+  for (const line of s.split('\n')) {
+    for (const m of line.matchAll(wordSplit)) {
+      const k = WHOLE_WORD_FORMS.get(m[0].toLowerCase());
+      if (!k) continue;
+      if (patchPath !== null && wordIsHarmless(k, line, m.index, m.index + m[0].length, patchPath)) continue;
+      return `keyword "${k}"`;
+    }
   }
   for (const ident of s.match(CODE_WORDS) || []) {
     const hit = identifierHit(ident);
@@ -290,9 +359,9 @@ const isTextPath = (p) => !BINARY_EXTENSIONS.has(extension(p));
 
 // Returns a short reason string if the patch matches a rule, else null.
 // A missing patch is handled by fileReason.
-const checkPatch = (patch) => {
+const checkPatch = (patch, path = '') => {
   if (!patch) return null;
-  const hit = scanText(changedLines(patch), CODE_WORDS);
+  const hit = scanText(changedLines(patch), CODE_WORDS, path);
   if (hit) return `${hit} in patch`;
   return null;
 };
@@ -313,7 +382,7 @@ const fileReason = (f) => {
   if (!f.patch && f.changes !== 0 && paths.some(isTextPath)) {
     return sanitizeLog(`text file changed but the API returned no patch: ${f.filename}`);
   }
-  const r = checkPatch(f.patch);
+  const r = checkPatch(f.patch, String(f.filename));
   if (r) return sanitizeLog(`${r} of ${f.filename}`);
   return null;
 };
