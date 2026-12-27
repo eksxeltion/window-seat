@@ -10,8 +10,9 @@
 // Rules, in order, for each changed file (both filename and previous_filename):
 //   1. Path rules (always applied, including under tests/):
 //      vercel.json, anything under .github/, package.json, lockfiles, env files.
-//   2. Keyword rules on paths, skipped when the path is under tests/ (the
-//      same rules as for patches, see 4, but without exceptions).
+//   2. Keyword rules on paths, skipped when the path is under tests/ (see
+//      scanText; the same rules as for patches, see 4, without the exact-line
+//      exceptions).
 //   3. Missing patch: the API omits "patch" for binaries and for diffs it
 //      considers too large. A file outside tests/ that is not a known binary
 //      (see BINARY_EXTENSIONS) and changed but has no patch forces red, so a
@@ -30,11 +31,8 @@
 //      b. Whole-word keywords, only for the noisy words key, token (and
 //         delete, see DELETE_MATCHES_PARTS): the whole identifier (or path
 //         word) must equal the word, optionally plural. "fooToken", "monkey",
-//         "keyframe", "keyFrame" and "tokenizer" do not match. In patches a
-//         few observed uses of "key" and "delete" are allowed (see
-//         wordIsHarmless): "key" as a plain word in a comment or in markdown,
-//         named TV remote, UI cache key and Set calls. Everything else,
-//         including any "token", stays red.
+//         "keyframe", "keyFrame" and "tokenizer" do not match. In patches the
+//         only exceptions are the exact lines in OBSERVED_HARMLESS_LINES.
 //      c. Trailing credential noun: an identifier whose last part is secret,
 //         password or passwd (JWT_SECRET, myPassword, db_passwd).
 //      d. Credential pair: a credential qualifier immediately followed by a
@@ -239,122 +237,6 @@ const identifierHit = (ident) => {
   return null;
 };
 
-// --- Allowed uses of the whole words key and delete in patches. ---
-// This is an allow-list of false positives seen in real pull requests. Anything
-// it does not recognize stays red. "token" has no exceptions. When adding one,
-// name the receiver or variable: "x.delete(id)" and "const key = ..." alone say
-// nothing about whether data or a credential is involved.
-
-const JS_PATH = /\.(?:[cm]?[jt]s|[jt]sx|html?)$/i;
-const DOCS_PATH = /\.(?:md|markdown)$/i;
-const CSS_PATH = /\.css$/i;
-// Characters looked at on each side of a word; bounds the work on minified lines.
-const CONTEXT = 200;
-
-// Code uses. Each entry is [text before the word, text after it], both on the
-// same line. "^" in the first one is the real start of the line.
-const HARMLESS_KEY_CODE = [
-  // Keyboard event reads: e.key, { key: e.key }. An assignment to e.key is not a read.
-  [/(?:^|[^\w$.#])(?:e|ev|event)\.$/, /^(?!\s*=(?!=))(?!\s*:)/],
-  [/[{,]\s*$/, /^: (?:e|ev|event)\.key\b/],
-  // TV remote code in js/receiver.js (PR 77).
-  [/(?:^|[^\w$.#])$/, /^\.get\((?:e|ev|event)\.(?:key|code)\)/],
-  [/(?:^|[^\w$.#])note\("$/, /^",/],
-  [/(?:^|[^\w$.#])(?:castEvent|lines\.push)\(`$/, /^ \$\{(?:label|dbg\.lastKey)\}/],
-  [/(?:^|[^\w$.#])castEvent\("touch layer: $/, /^ on"\)/],
-  // Cache key of the mode row in js/receiver.js (PR 71).
-  [/^\s*const $/, /^ = modes\.map\(/],
-  [/\.dataset\.$/, /^ (?:=|[!=]==) key\s*[;)]/],
-  [/\.dataset\.key (?:=|[!=]==) $/, /^\s*[;)]/],
-];
-// The remote key map: const KEYS = new Map([ followed by its first entry, or by no
-// other changed line. Any other entry could be a credential.
-const KEY_MAP = /^\s*const KEYS = new Map\(\[\s*$/;
-const KEY_MAP_ENTRY = /^\s*\["Arrow(?:Up|Down|Left|Right)", "/;
-
-// Sets known to be in memory (PRs 68, 71), called with one plain argument.
-const HARMLESS_DELETE_RECEIVER = /(?:^|[^\w$.#])(?:camsUI\.collapsed|s\.failed)\.$/;
-const HARMLESS_DELETE_ARGUMENT = /^\([\w$]+(?:\.[\w$]+)*\)/;
-
-// Prose uses. The word must read as a plain word: lowercase, after a space (or
-// at the start of the comment) and not followed by a value.
-const PROSE_BEFORE = /(?:^|(?:^|\s)(?:[-*]|[^\s-]*[a-z][,.:;)]?)\s)\s*$/i;
-const PROSE_AFTER = /^(?:$|[.,;](?:\s|$)|\)[\s.,:;]|\)$|\s+(?:$|[a-z(]|\$\{|->|"Unidentified"))/i;
-// The word before "key" that makes it a credential: "API key", "SSH key".
-const CREDENTIAL_WORD_BEFORE = new RegExp(
-  `(?:^|[^a-z0-9])(?:${CREDENTIAL_QUALIFIERS.join('|')}|public|server|license|host|dsn|sentry|posthog|telemetry)[^a-z0-9]+$`,
-  'i',
-);
-// Words that make the whole comment or paragraph about credentials.
-const CREDENTIAL_TOPIC = /(?:^|[^a-z0-9])(?:api|bearer|credentials?|curl|encrypt\w*|env|openssl|passwords?|pem|private|ssh|tls)(?![a-z0-9])/i;
-
-// True if a run of characters could be a credential value: 16 or more
-// characters, or 6 or more with both letters and digits.
-const looksLikeValue = (run) =>
-  run.length >= 16 || (run.length >= 6 && /\d/.test(run) && /[A-Za-z]/.test(run));
-
-// text: a whole comment or markdown line. Checked once per line.
-const isCleanProse = (text) =>
-  !CREDENTIAL_TOPIC.test(text) && !(text.match(/[\w+/=-]+/g) || []).some(looksLikeValue);
-
-// Finds the comment on one JS or CSS line. inBlock: the line starts inside a
-// block comment. Only comments that are certain count: a block comment opened at
-// the start of a line, or "// " with no quote or slash before it (so a "//" in a
-// string or URL is never taken for one). Returns { from, to, inBlock }, where
-// inBlock is the state for the next line.
-const NO_COMMENT = { from: 0, to: 0, inBlock: false };
-const commentOn = (line, inBlock, path) => {
-  const css = CSS_PATH.test(path);
-  if (!css && !JS_PATH.test(path)) return NO_COMMENT;
-  const open = inBlock ? null : line.match(/^\s*\/\*+/);
-  if (inBlock || open) {
-    const from = open ? open[0].length : 0;
-    // "/**/" closes at once: look for the end from just after the opening "/*".
-    const end = line.indexOf('*/', open ? open[0].indexOf('*') + 1 : 0);
-    return end < 0 ? { from, to: line.length, inBlock: true } : { from, to: end, inBlock: false };
-  }
-  const slashes = css ? null : line.match(/^[^"'`/]*\/\/(?=\s|$)/);
-  return slashes ? { from: slashes[0].length, to: line.length, inBlock: false } : NO_COMMENT;
-};
-
-// Returns (keyword, start, end) => boolean for one changed line. comment: from
-// commentOn. next: the changed line right after it, or null.
-const harmlessCheck = (line, comment, next, path) => {
-  const js = JS_PATH.test(path);
-  const prose = DOCS_PATH.test(path) ? { from: 0, to: line.length } : comment;
-  let clean = null;
-  return (keyword, start, end) => {
-    const cut = (from) => (start - from > CONTEXT ? `\0${line.slice(start - CONTEXT, start)}` : line.slice(from, start));
-    if (keyword === 'delete') {
-      return js && HARMLESS_DELETE_RECEIVER.test(cut(0)) && HARMLESS_DELETE_ARGUMENT.test(line.slice(end, end + CONTEXT));
-    }
-    if (keyword !== 'key') return false;
-    const word = line.slice(start, end);
-    if (start >= prose.from && end <= prose.to) {
-      if (word !== 'key' && word !== 'keys') return false;
-      const before = cut(prose.from);
-      const after = line.slice(end, Math.min(prose.to, end + CONTEXT));
-      if (!PROSE_BEFORE.test(before) || !PROSE_AFTER.test(after) || CREDENTIAL_WORD_BEFORE.test(before)) return false;
-      if (clean === null) clean = isCleanProse(line.slice(prose.from, prose.to));
-      return clean;
-    }
-    if (!js) return false;
-    if (word === 'KEYS' && KEY_MAP.test(line) && (next === null || KEY_MAP_ENTRY.test(next))) return true;
-    const before = cut(0);
-    const after = line.slice(end, end + CONTEXT);
-    return HARMLESS_KEY_CODE.some(([b, a]) => b.test(before) && a.test(after));
-  };
-};
-
-// Returns a reason if a line has a keyword as a whole word, else null.
-const wholeWordHit = (line, wordSplit, isHarmless = () => false) => {
-  for (const m of line.matchAll(wordSplit)) {
-    const k = WHOLE_WORD_FORMS.get(m[0].toLowerCase());
-    if (k && !isHarmless(k, m.index, m.index + m[0].length)) return `keyword "${k}"`;
-  }
-  return null;
-};
-
 const identifiersHit = (text) => {
   for (const ident of text.match(CODE_WORDS) || []) {
     const hit = identifierHit(ident);
@@ -363,30 +245,96 @@ const identifiersHit = (text) => {
   return null;
 };
 
+// Scan text for keywords and credential identifiers.
+// wordSplit: regex whose matches are the "words" for the whole-word rule.
+const scanText = (text, wordSplit) => {
+  const s = String(text);
+  for (const w of s.match(wordSplit) || []) {
+    const k = WHOLE_WORD_FORMS.get(w.toLowerCase());
+    if (k) return `keyword "${k}"`;
+  }
+  return identifiersHit(s);
+};
+
+// Lines from merged pull requests that use the bare word "key" or "delete"
+// harmlessly (keyboard code, prose, in-memory Sets). This is a list of exact
+// lines in exact files, not of patterns: "e.key", "x.failed.delete(id)" or a
+// comment about a key can just as well involve a credential or stored data, and
+// one line does not show which. Anything not listed here, even slightly
+// reworded, stays red. Do not generalize it.
+// Each entry is a run of consecutive changed lines, without indentation. The
+// exception applies to its first line and only when the whole run is there, so
+// "const KEYS = new Map([" is allowed with the remote key map and nothing else.
+// The credential identifier rules (4a, 4c, 4d) still apply to these lines.
+const OBSERVED_HARMLESS_LINES = new Map([
+  ['js/app.js', [
+    // PR 68
+    ['camsUI.collapsed.delete(region);'],
+    ['if (camsUI.collapsed.has(name)) camsUI.collapsed.delete(name);'],
+  ]],
+  ['js/receiver.js', [
+    // PR 71
+    ['s.failed.delete(cmd.id);'],
+    ['const key = modes.map((m) => m.id).join(",") + "|" + s.videoMode + "|" + music;'],
+    ['if (row.dataset.key !== key) {'],
+    ['row.dataset.key = key;'],
+    // PR 77
+    ['if (dbg.lastKey) lines.push(`key ${dbg.lastKey}`);'],
+    ['//   Bar open:   Left/Right = move, OK = press, Down/Back = close. Media keys always act directly.'],
+    ['// key is ignored (and logged): next/prev would close it, and the bar or card would sit on top of it.'],
+    ['const BAR_MS = 7000; // the playback bar closes this long after the last key'],
+    ['const KEY_TWIN_MS = 60; // the same key from the other listener within this time is the same press'],
+    [
+      'const KEYS = new Map([',
+      '["ArrowUp", "up"], ["ArrowDown", "down"], ["ArrowLeft", "left"], ["ArrowRight", "right"],',
+      '["Enter", "ok"], ["NumpadEnter", "ok"],',
+      '["BrowserBack", "back"], ["GoBack", "back"], ["Escape", "back"], ["Backspace", "back"],',
+      '["MediaPlayPause", "toggle"], ["MediaPlay", "play"], ["MediaPause", "pause"],',
+      '["MediaTrackNext", "next"], ["MediaTrackPrevious", "prev"],',
+      ']);',
+    ],
+    ['// Some TVs report key "Unidentified" (or none) with only the older keyCode.'],
+    ["/* The YouTube iframes must never hold the focus: a focused iframe swallows the remote's keys. The focus is only taken"],
+    ['/** Runs one mapped key. Returns { used, did }: used = ours (the browser default is prevented), did = text for the log. */'],
+    ['let lastPress = null; // { name, source, at, used } of the last key event, for its twin'],
+    ['let heldUsed = {}; // key name -> true while a press we used is held, whatever other keys arrive in between'],
+    ['const keyName = (e) => KEYS.get(e.key) || KEYS.get(e.code) || KEY_CODES.get(e.keyCode);'],
+    ['const label = `${e.key || "?"}/${e.code || "-"}/${e.keyCode || 0}`;'],
+    ['note("key", { key: e.key, code: e.code, did: "ignored: duplicate" });'],
+    ['// A held key acts once; its repeats follow the first press, so holding Back to close the bar does not also leave the app.'],
+    ['note("key", { key: e.key, code: e.code, keyCode: e.keyCode, did: result.did });'],
+    ['castEvent(`key ${label}: ${result.did}`);'],
+    ['/* The Cast framework may put its touch-controls layer over the page, and that layer can take the keys. It can appear late'],
+    ['or be replaced at any time, so look for it for the life of the page: every TOUCH_CHECK_MS and on each key. The same'],
+    ['castEvent("touch layer: keys on");'],
+  ]],
+  ['js/cast.js', [
+    // PR 76
+    ["/* The user set the TV's volume (slider, buttons or keys): the phone keeps it for the next fresh cast, apart from its"],
+  ]],
+  ['README.md', [
+    // PR 77
+    ["- The TV's own remote works too. Left and Right change the cam, OK plays or pauses, Up opens a playback bar (Previous, Play or Pause, Next), and Down shows what is on: the cam and the music. Down or Back closes either one, and both close by themselves after 7 seconds. While the first-cast picker is up, the TV remote is ignored. In Debug mode the TV strip shows the last key it received."],
+  ]],
+]);
+
+// lines: all lines of a patch, with their sign. Returns true if the changed line
+// at index i starts an observed run, all on the same side of the diff.
+const isObservedHarmless = (lines, i, path) => {
+  const sign = lines[i][0];
+  return (OBSERVED_HARMLESS_LINES.get(path) || []).some((run) =>
+    run.every((text, k) => {
+      const l = lines[i + k];
+      return l !== undefined && l[0] === sign && l.slice(1).trimStart() === text;
+    }));
+};
+
 // Only added and removed lines carry the change; skip context lines, hunk
 // headers and "\ No newline at end of file" markers. The API patch has no
 // "---"/"+++" file headers, so a line starting with "---" is a removed line
 // whose content starts with "--" and must be kept.
-// Each entry is { text, comment }. Block comments are followed through context
-// lines too, separately for the old and the new side, and forgotten at each hunk.
-const changedLines = (patch, path) => {
-  const out = [];
-  let inBlock = { '-': false, '+': false };
-  for (const l of String(patch).split(/\r?\n/)) {
-    const sign = l[0];
-    const text = l.slice(1);
-    if (sign === '+' || sign === '-') {
-      const comment = commentOn(text, inBlock[sign], path);
-      inBlock[sign] = comment.inBlock;
-      out.push({ text, comment });
-    } else if (sign === '@') {
-      inBlock = { '-': false, '+': false };
-    } else if (sign === ' ') {
-      for (const side of ['-', '+']) inBlock[side] = commentOn(text, inBlock[side], path).inBlock;
-    }
-  }
-  return out;
-};
+const isChangedLine = (l) => l.startsWith('+') || l.startsWith('-');
+const joinText = (lines) => lines.map((l) => l.slice(1)).join('\n');
 
 const isEnvFile = (base) => base === '.env' || base.startsWith('.env.') || base.endsWith('.env');
 
@@ -400,7 +348,7 @@ const checkPath = (p) => {
   if (LOCKFILES.has(base)) return 'lockfile';
   if (isEnvFile(base)) return 'env file';
   if (isTestsPath(p)) return null;
-  const hit = wholeWordHit(p, PATH_WORDS) || identifiersHit(p);
+  const hit = scanText(p, PATH_WORDS);
   if (hit) return `${hit} in path`;
   return null;
 };
@@ -416,19 +364,15 @@ const extension = (p) => {
 const isTextPath = (p) => !BINARY_EXTENSIONS.has(extension(p));
 
 // Returns a short reason string if the patch matches a rule, else null.
-// A missing patch is handled by fileReason. path: decides which exceptions for
-// key and delete apply; without one there are none.
+// A missing patch is handled by fileReason. path: the file, for the exact-line
+// exceptions; without it there are none.
 const checkPatch = (patch, path = '') => {
   if (!patch) return null;
-  const lines = changedLines(patch, path);
-  for (let i = 0; i < lines.length; i++) {
-    const { text, comment } = lines[i];
-    const next = i + 1 < lines.length ? lines[i + 1].text : null;
-    const hit = wholeWordHit(text, CODE_WORDS, harmlessCheck(text, comment, next, path));
-    if (hit) return `${hit} in patch`;
-  }
-  const hit = identifiersHit(lines.map((l) => l.text).join('\n'));
-  return hit ? `${hit} in patch` : null;
+  const lines = String(patch).split(/\r?\n/);
+  const scanned = lines.filter((l, i) => isChangedLine(l) && !isObservedHarmless(lines, i, path));
+  const hit = scanText(joinText(scanned), CODE_WORDS) || identifiersHit(joinText(lines.filter(isChangedLine)));
+  if (hit) return `${hit} in patch`;
+  return null;
 };
 
 // f: an entry from the pulls.listFiles API ({filename, previous_filename, patch}).
@@ -447,9 +391,9 @@ const fileReason = (f) => {
   if (!f.patch && f.changes !== 0 && paths.some(isTextPath)) {
     return sanitizeLog(`text file changed but the API returned no patch: ${f.filename}`);
   }
-  // A rename that changes the extension mixes two file types: no exceptions then.
-  const oneType = paths.every((p) => extension(p) === extension(paths[0]));
-  const r = checkPatch(f.patch, oneType ? String(f.filename) : '');
+  // The exceptions name exact files, so a renamed file gets none.
+  const renamed = paths.some((p) => p !== f.filename);
+  const r = checkPatch(f.patch, renamed ? '' : f.filename);
   if (r) return sanitizeLog(`${r} of ${f.filename}`);
   return null;
 };
